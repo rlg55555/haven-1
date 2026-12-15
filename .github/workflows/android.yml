@@ -50,14 +50,14 @@ jobs:
           BUILD_NUMBER: ${{ github.run_number }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleRelease --no-daemon
 
       - name: Publish to Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           N: ${{ github.run_number }}
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk "Haven-1-build-$N.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "Haven-1-build-$N.apk"
           # The first line of the commit message becomes the "What's new" text in the game.
           CHANGES="$(git log -1 --format=%s | tr -d '\r')"
           gh release create "build-$N" "Haven-1-build-$N.apk" \

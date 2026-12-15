@@ -11,8 +11,10 @@ import Phaser from 'phaser';
 import { StationScene } from './game/StationScene';
 import { StationStore } from './sync/store';
 import { GameUI } from './ui/ui';
+import { Updater } from './updates/updater';
 
 const store = new StationStore();
+const updater = new Updater();
 // Draw at the phone's real pixel density (capped at 2 so older phones stay smooth).
 const dpr = Math.min(2, window.devicePixelRatio || 1);
 
@@ -37,10 +39,14 @@ const game = new Phaser.Game({
 game.events.once('ready', () => {
   game.scene.add('station', StationScene, true, { store, hooks, dpr });
   const scene = game.scene.getScene('station') as StationScene;
-  ui = new GameUI(store, scene);
+  ui = new GameUI(store, scene, updater);
   ui.bindSelects();
   store.start().catch(() => undefined);
   document.getElementById('loading')?.remove();
+  // Quietly look for a newer build at startup; the Menu button turns red if there is one.
+  updater.check(true).then(() => {
+    if (updater.phase === 'available') ui?.toast(`Update ready: build ${updater.latest?.number}. Open Menu to install it.`, 'good');
+  });
 });
 
 window.addEventListener('resize', () => {

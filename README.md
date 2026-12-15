@@ -33,6 +33,12 @@ repository's **Releases** page as `Haven-1-build-N.apk`.
 3. Open the download and tap **Install** (allow "install unknown apps" for Chrome the first time).
 4. New builds install over the old one, and the station is kept.
 
+### Updating from inside the game
+From build 2 on: **Menu > Game updates > Update now** downloads the newest build and opens Android's
+installer (tap **Update**). The Menu button turns red when an update is waiting. The first time, Android
+asks you to allow Haven-1 to install apps: switch it on, go back, and tap Update again.
+The game reads the newest Release of the repository named in `src/updates/updater.ts` (`UPDATE_REPO`), which must be public.
+
 ## Co-op
 Off until a free Firebase project is set up. Steps: [docs/FIREBASE-SETUP.md](docs/FIREBASE-SETUP.md).
 
@@ -52,6 +58,8 @@ src/
     firebaseConfig.ts Firebase settings go here.
   game/
     StationScene.ts   Draws the station with Phaser (rooms, crew, ship, stars, Earth). Touch, drag, pan, pinch zoom.
+  updates/
+    updater.ts        The in-game Update button (Android side: android/.../UpdaterPlugin.java).
   ui/
     ui.ts             Menus, buttons, pop-ups (plain HTML).
     style.css         Menu colours and layout.

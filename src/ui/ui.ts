@@ -17,6 +17,7 @@ import type { CrewMember, LogEntry, Room, RoomTypeId, SkillId, StationState } fr
 import type { StationStore } from '../sync/store';
 import { LAB_FACTS, factFor, randomQuestion, type QuizQuestion } from '../content/learning';
 import type { StationScene } from '../game/StationScene';
+import type { Updater } from '../updates/updater';
 
 type Panel =
   | { kind: 'build' } | { kind: 'crew' } | { kind: 'ship' } | { kind: 'menu' }
@@ -38,7 +39,7 @@ export class GameUI {
   private menuMsg = '';
   private lastFactAt = 0;
 
-  constructor(private store: StationStore, private scene: StationScene) {
+  constructor(private store: StationStore, private scene: StationScene, private updater: Updater) {
     document.body.addEventListener('click', (e) => this.onClick(e));
     $('sheet-close').addEventListener('click', () => this.close());
     $('build-cancel').addEventListener('click', () => this.setBuild(null));
@@ -46,6 +47,10 @@ export class GameUI {
     store.onChange(() => this.refresh());
     store.onToast((m) => this.toast(m));
     store.onLog((e) => this.announce(e));
+    updater.onChange(() => {
+      document.querySelector('#dock [data-panel=menu]')?.classList.toggle('alert', updater.phase === 'available');
+      if (this.panel?.kind === 'menu') this.renderPanel(false);
+    });
     this.refresh();
   }
 
@@ -343,7 +348,7 @@ export class GameUI {
         <div class="muted" style="margin-top:6px">Joining replaces the station on this phone with the shared one.</div>
         ${this.menuMsg ? `<p>${esc(this.menuMsg)}</p>` : ''}</div>`;
     }
-    return `<h3>Station name</h3>
+    return this.updatePanel() + `<h3>Station name</h3>
       <div style="display:flex;gap:8px;margin:6px 0 12px"><input id="rename" type="text" maxlength="24" value="${esc(s.name)}" />
       <button class="btn" data-act="rename">Save</button></div>
       <h3>Co-op</h3>${coop}
@@ -353,6 +358,30 @@ export class GameUI {
       <div class="muted">Breaches sealed ${s.stats.breachesSealed} · Missions ${s.stats.missionsFlown} · Survivors rescued ${s.stats.survivorsRescued} · Quizzes right ${s.stats.quizzesCorrect}</div>
       <p><button class="btn" data-act="fit">Re-centre the view</button>
       <button class="btn danger" data-act="new-game">${this.confirmNewGame ? 'Tap again: erase and restart' : 'New station'}</button></p>`;
+  }
+
+  /** "Game updates" box at the top of the Menu (Android app only). */
+  private updatePanel() {
+    const u = this.updater;
+    if (!u.native) return '';
+    const mb = (b: number) => `${(b / 1_000_000).toFixed(1)} MB`;
+    let body = '';
+    switch (u.phase) {
+      case 'idle': body = `<button class="btn" data-act="upd-check">Check for updates</button>`; break;
+      case 'checking': body = `<p class="muted">Checking GitHub…</p>`; break;
+      case 'current': body = `<p class="muted">You're up to date.</p><button class="btn small" data-act="upd-check">Check again</button>`; break;
+      case 'available':
+        body = `<p><b>Build ${u.latest!.number} is ready</b> (${mb(u.latest!.apkBytes)}).</p>
+          ${u.latest!.notes ? `<p class="muted">What's new: ${esc(u.latest!.notes)}</p>` : ''}
+          ${u.canInstall ? '' : `<p class="muted">First time only: Android will ask you to allow Haven-1 to install updates. Switch it on, come back, and tap Update again.</p>`}
+          <button class="btn primary" data-act="upd-install">Update now</button>`;
+        break;
+      case 'downloading': body = `<p>Downloading… ${u.progress >= 0 ? `${u.progress}%` : ''}</p><div class="meter"><i style="width:${Math.max(0, u.progress)}%"></i></div>`; break;
+      case 'installing': body = `<p class="muted">Android's installer should be open. Tap <b>Update</b> there. Your station is kept.</p>
+          <button class="btn small" data-act="upd-reopen">Open installer again</button>`; break;
+      case 'error': body = `<p style="color:var(--bad)">${esc(u.error)}</p><button class="btn small" data-act="upd-check">Try again</button>`; break;
+    }
+    return `<h3>Game updates</h3><div class="box"><div class="muted">This phone has build ${u.currentBuild || '?'}.</div>${body}</div>`;
   }
 
   // ------------------------------------------------------------------ pop-ups
@@ -463,6 +492,9 @@ export class GameUI {
         break;
       }
       case 'coop-leave': st.leaveCoop(); this.renderPanel(false); break;
+      case 'upd-check': this.updater.check(); break;
+      case 'upd-install': this.updater.install(); break;
+      case 'upd-reopen': this.updater.reopenInstaller(); break;
     }
   }
 

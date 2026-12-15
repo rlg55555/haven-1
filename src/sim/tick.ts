@@ -14,7 +14,7 @@ import {
 } from './content';
 import { chance, pick, randInt } from './rng';
 import { addLog, beds, caps, crewById, crewInRoom, makeCrew } from './state';
-import type { ResourceId, Resources, StationState } from './types';
+import type { CrewMember, ResourceId, Resources, Room, StationState } from './types';
 
 /**
  * Runs the station forward to `now` (ms). Changes `s` in place and returns it.
@@ -74,16 +74,21 @@ export function applyEconomy(s: StationState, clamp: boolean): void {
     const okIngredients = Object.entries(uses).every(([res, amt]) => r[res as ResourceId] >= (amt ?? 0) * workers.length);
     if (!okIngredients) continue;
 
-    let made = 0;
-    for (const w of workers) made += def.rate * skillMultiplier(def.skill ? w.skills[def.skill] : 5);
-    made *= levelMultiplier(room.level);
-    r[def.makes] += made;
+    r[def.makes] += workerOutput(room, workers);
     for (const [res, amt] of Object.entries(uses)) r[res as ResourceId] -= (amt ?? 0) * workers.length;
     for (const [res, amt] of Object.entries(def.bonus ?? {})) r[res as ResourceId] += (amt ?? 0) * workers.length;
     r.power -= def.power;
   }
 
   if (clamp) clampResources(s);
+}
+
+/** How much a room makes per second with these workers (ignoring power and breaches). */
+export function workerOutput(room: Room, workers: CrewMember[]): number {
+  const def = ROOM_TYPES[room.type];
+  let made = 0;
+  for (const w of workers) if (w.health > 0) made += def.rate * skillMultiplier(def.skill ? w.skills[def.skill] : 5);
+  return made * levelMultiplier(room.level);
 }
 
 /** Keeps every resource between 0 and its storage limit. */

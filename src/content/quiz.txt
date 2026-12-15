@@ -1,0 +1,23 @@
+# QUIZ QUESTIONS
+# ---------------
+# One question per line:   question | RIGHT answer | wrong answer | wrong answer | (optional) wrong answer
+# The right answer is ALWAYS written first. The game shuffles the order on screen.
+# Lines starting with # are ignored. Add your own!
+#
+What does electrolysis split water into? | Hydrogen and oxygen | Salt and sugar | Carbon and nitrogen
+About how long does sunlight take to reach Earth? | About 8 minutes | About 8 seconds | About 8 days
+How does a rocket move forward in space, where there is no air? | It pushes exhaust out the back | Space wind pushes it | It bounces off the stars
+Which planet has a day that is longer than its year? | Venus | Mars | Jupiter
+About how many sunrises does the ISS see every day? | 16 | 1 | 100
+What is the chemical formula for water? | H2O | CO2 | O3
+A Solar Array makes 0.5 power every second. How much does it make in one minute? | 30 | 5 | 60
+A mission needs 20 fuel and you have 50. How many missions can you launch before refueling? | 2 | 3 | 5
+What is a light-year? | A distance | An amount of time | A weight
+Why do astronauts float on the ISS? | They are falling around Earth | There is no gravity in space | The walls are magnetic
+What is the tallest volcano in the solar system? | Olympus Mons on Mars | Mount Everest | Mauna Kea
+About how much of its water does the ISS recycle? | 98 percent | 50 percent | 10 percent
+4 crew each breathe 0.05 oxygen per second. How much oxygen do they use per second together? | 0.2 | 0.05 | 2
+A micrometeorite hits at 10 km per second. How far does it travel in 3 seconds? | 30 km | 13 km | 3 km
+Why do rockets carry an oxidizer? | There is no oxygen in space to burn fuel | To keep the crew cool | To make the rocket lighter
+Sound cannot travel in space because... | There is no air to carry it | It is too cold | Stars absorb it
+You have 120 scrap. A Hydroponics room costs 45. How much scrap is left after building two? | 30 | 75 | 45

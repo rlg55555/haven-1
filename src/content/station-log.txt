@@ -1,0 +1,39 @@
+# STATION LOG FACTS
+# ------------------
+# One fact per line:   tag | the fact
+# Lines starting with # are ignored. Edit freely! Keep facts true and short.
+#
+# Tags:
+#   fact    = general facts, unlocked one at a time by the Research Lab (in this order)
+#   breach, sealed, pod, mission, launch, build, start = shown as a pop-up when that event happens
+#
+start   | The International Space Station (ISS) circles Earth about every 90 minutes, at roughly 28,000 km/h (17,500 mph).
+breach  | Micrometeorites are often smaller than a grain of sand, but they can hit at more than 10 kilometers per second.
+breach  | The ISS has "Whipple shields": a thin outer bumper shatters a speeding particle so the spray spreads out before it reaches the main wall.
+breach  | Even a fleck of paint moving at orbital speed can chip a window. Space Shuttle windows were replaced many times because of tiny impacts.
+sealed  | In 2018, astronauts found a 2 millimeter hole leaking air from a Soyuz capsule docked to the ISS, and sealed it with epoxy and gauze.
+sealed  | Air leaks in space are found by listening with ultrasonic detectors, which can hear the hiss of escaping air that humans can't.
+pod     | Sound needs air to travel. In the vacuum of space, a crash or explosion outside would make no sound at all.
+pod     | Astronauts in orbit aren't floating because there's no gravity. They're falling around Earth so fast that they keep missing it.
+launch  | Rockets work by Newton's Third Law: they push exhaust out the back, and the exhaust pushes the rocket forward. No air needed.
+launch  | There's no oxygen in space to burn, so rockets carry their own oxygen (called an oxidizer) along with their fuel.
+mission | Asteroids are rocky leftovers from when the solar system formed, about 4.6 billion years ago.
+mission | Some asteroids contain water ice and metals like iron and nickel. People hope to mine them one day.
+mission | The more cargo a ship carries, the more fuel it needs to speed up and slow down. Engineers call this the rocket equation.
+build   | The ISS was built piece by piece over more than 40 launches, starting in 1998.
+build   | The ISS solar arrays stretch about 73 meters (240 feet) wide, wider than the wings of a Boeing 777 jet.
+fact    | The ISS makes most of its oxygen by electrolysis: running electricity through water to split it into hydrogen and oxygen.
+fact    | Water is H2O: two hydrogen atoms and one oxygen atom. Hydrogen can be burned as rocket fuel.
+fact    | The ISS recycles about 98 percent of its water, including sweat and even urine!
+fact    | Astronauts have grown lettuce, radishes, chili peppers and zinnia flowers on the ISS.
+fact    | The ISS sees about 16 sunrises and 16 sunsets every day. Batteries keep the lights on during the dark half of each orbit.
+fact    | Sunlight takes about 8 minutes and 20 seconds to travel the 150 million kilometers from the Sun to Earth.
+fact    | A light-year is a distance, not a time: how far light travels in one year, about 9.5 trillion kilometers.
+fact    | Astronauts can grow up to 3 percent taller in space, because their spines stretch out without gravity squeezing them.
+fact    | A day on Venus (one full spin) lasts longer than its year (one trip around the Sun).
+fact    | More than 1,300 Earths could fit inside Jupiter.
+fact    | Saturn is less dense than water. In a big enough bathtub, it would float.
+fact    | Olympus Mons on Mars is the tallest volcano in the solar system, about 2.5 times as tall as Mount Everest.
+fact    | The Moon has no wind or rain, so astronauts' footprints there could last for millions of years.
+fact    | Earth's magnetic field and atmosphere shield us from a lot of space radiation. Astronauts in orbit get a much bigger dose.
+fact    | A teaspoon of neutron star material would weigh about a billion tons on Earth.

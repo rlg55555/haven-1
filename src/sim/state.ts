@@ -46,6 +46,9 @@ export function newStation(now: number, seed: number, name = 'Haven-1'): Station
   for (const room of [solar, life, water, hydro]) {
     const c = makeCrew(s);
     c.roomId = room.id;
+    // Make sure each starter is decent at their job, so the station starts out balanced.
+    const skill = ROOM_TYPES[room.type].skill;
+    if (skill) c.skills[skill] = Math.max(c.skills[skill], 5);
     s.crew.push(c);
   }
   addLog(s, t, 'The bombs fell. Earth is gone. Haven-1 is all that is left. Keep everyone alive.', 'start');

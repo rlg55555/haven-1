@@ -1,0 +1,104 @@
+import { describe, expect, it } from 'vitest';
+import { advance, applyAction, newStation, rates, roomAt, BREACH_HP } from './index';
+
+const T0 = 1_700_000_000_000;
+
+describe('simulation', () => {
+  it('is deterministic: same start + same time = same station', () => {
+    const a = advance(newStation(T0, 42), T0 + 3_600_000);
+    const b = advance(newStation(T0, 42), T0 + 3_600_000);
+    expect(JSON.stringify(a)).toEqual(JSON.stringify(b));
+  });
+
+  it('gives the same result whether advanced in one jump or many small ones', () => {
+    const a = advance(newStation(T0, 7), T0 + 600_000);
+    const b = newStation(T0, 7);
+    for (let t = T0; t <= T0 + 600_000; t += 13_337) advance(b, t);
+    advance(b, T0 + 600_000);
+    expect(JSON.stringify(a)).toEqual(JSON.stringify(b));
+  });
+
+  it('starter station is self-sustaining for an hour', () => {
+    const s = advance(newStation(T0, 1), T0 + 3_600_000);
+    expect(s.crew.every((c) => c.health > 50)).toBe(true);
+  });
+
+  it('starter economy has positive oxygen, water, food and power', () => {
+    const r = rates(newStation(T0, 3));
+    expect(r.oxygen).toBeGreaterThan(0);
+    expect(r.water).toBeGreaterThan(0);
+    expect(r.food).toBeGreaterThan(0);
+    expect(r.power).toBeGreaterThan(0);
+  });
+
+  it('survives JSON round trips (what Firebase does)', () => {
+    const s = advance(newStation(T0, 5), T0 + 1_000_000);
+    const copy = JSON.parse(JSON.stringify(s));
+    expect(JSON.stringify(advance(copy, T0 + 2_000_000))).toEqual(JSON.stringify(advance(s, T0 + 2_000_000)));
+  });
+
+  it('caps very long absences at 8 hours', () => {
+    const s = advance(newStation(T0, 9), T0 + 3 * 24 * 3_600_000);
+    expect(s.lastTick).toBe(T0 + 3 * 24 * 3_600_000);
+  });
+});
+
+describe('actions', () => {
+  it('builds next to an existing room and spends scrap', () => {
+    const s = newStation(T0, 1);
+    const r = applyAction(s, { type: 'build', roomType: 'salvage', col: 3, row: 2 });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(roomAt(r.state, 3, 2)?.type).toBe('salvage');
+    expect(r.state.resources.scrap).toBe(20);
+    expect(s.resources.scrap).toBe(60); // original untouched
+  });
+
+  it('refuses floating rooms and empty wallets', () => {
+    const s = newStation(T0, 1);
+    expect(applyAction(s, { type: 'build', roomType: 'solar', col: 6, row: 5 }).ok).toBe(false);
+    expect(applyAction(s, { type: 'build', roomType: 'lab', col: 3, row: 2 }).ok).toBe(false);
+  });
+
+  it('enforces room capacity', () => {
+    let s = newStation(T0, 1);
+    const solar = roomAt(s, 1, 2)!;
+    const others = s.crew.filter((c) => c.roomId !== solar.id);
+    let r = applyAction(s, { type: 'assign', crewId: others[0].id, roomId: solar.id });
+    expect(r.ok).toBe(true);
+    if (r.ok) s = r.state;
+    r = applyAction(s, { type: 'assign', crewId: others[1].id, roomId: solar.id });
+    expect(r.ok).toBe(false);
+  });
+
+  it('crew seal breaches over time, or players patch them', () => {
+    const s = newStation(T0, 1);
+    const life = roomAt(s, 2, 2)!;
+    life.breach = { hp: BREACH_HP, maxHp: BREACH_HP };
+    const later = advance(structuredClone(s), T0 + 120_000);
+    expect(later.rooms.find((r) => r.id === life.id)!.breach).toBeNull();
+    const r = applyAction(s, { type: 'patch', roomId: life.id });
+    expect(r.ok && r.state.rooms.find((x) => x.id === life.id)!.breach).toBeNull();
+  });
+
+  it('missions use fuel and come back with loot', () => {
+    const s = newStation(T0, 1);
+    const pilot = s.crew[0];
+    const r = applyAction(s, { type: 'launchMission', kind: 'debris', crewId: pilot.id });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.state.resources.fuel).toBe(10);
+    const scrapBefore = r.state.resources.scrap;
+    const back = advance(r.state, T0 + 61_000);
+    expect(back.mission).toBeNull();
+    expect(back.crew.find((c) => c.id === pilot.id)!.away).toBe(false);
+    expect(back.resources.scrap).toBeGreaterThan(scrapBefore);
+  });
+
+  it('cannot demolish a room that would split the station', () => {
+    const s = newStation(T0, 1);
+    // Solar (1,2) connects Command (0,2) to everything else.
+    const solar = roomAt(s, 1, 2)!;
+    expect(applyAction(s, { type: 'demolish', roomId: solar.id }).ok).toBe(false);
+  });
+});

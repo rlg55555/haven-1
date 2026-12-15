@@ -1,0 +1,87 @@
+# Haven-1
+
+A co-op space station survival game for Android phones, made by Ryan and Mason.
+
+> The bombs fell and Earth is gone. A handful of survivors hold on in Haven-1, a
+> fledgling space station with a small ship docked to it. Salvage space junk,
+> grow food, keep the air flowing, patch the holes that micrometeorites punch in
+> the hull, and fly the ship out for supplies and survivors.
+
+This is the **first playable prototype**. All art is simple shapes for now.
+
+## How to play
+- The bar at the top shows **power, oxygen, water, food, scrap, fuel and research data**, with how fast each is going up or down per second.
+- **Tap a room** to see it, add crew, upgrade it, or remove it.
+- **Drag a crew member** onto another room to move them. Each crew member has three skills
+  (ENG engineering, SCI science, PIL piloting). Put them where their best skill counts.
+- **Build**: pick a room, then tap a glowing **+** spot. Rooms cost scrap. Build a **Salvage Bay** early.
+- **Hull breaches**: a micrometeorite punches a hole every few minutes. Air leaks and the room stops.
+  Crew in the room fix it (engineers fastest), or tap **Patch now** for scrap.
+- **Ship**: spend fuel to fly a pilot to the Debris Field, an Ice Asteroid or a Derelict Freighter for loot, and maybe a survivor.
+- **Log**: events, unlocked **space facts** (Research Lab), and a **quiz** that pays scrap.
+- **Menu**: rename the station, co-op sharing, new game.
+- If oxygen, water or food hit zero, the crew get hurt. Nobody dies in this version: they get knocked out and recover.
+- The station keeps running while the app is closed (up to 8 hours of catch-up).
+
+## Getting it on the phones
+Every time new code lands on the `main` branch, GitHub builds the Android app by itself
+(the **Actions** tab shows progress, about 5 to 10 minutes). The finished app appears on the
+repository's **Releases** page as `Haven-1-build-N.apk`.
+
+1. On the Pixel, open Chrome and sign in to GitHub (the repository is private).
+2. Open the repository's **Releases** page and tap the newest `.apk`.
+3. Open the download and tap **Install** (allow "install unknown apps" for Chrome the first time).
+4. New builds install over the old one, and the station is kept.
+
+## Co-op
+Off until a free Firebase project is set up. Steps: [docs/FIREBASE-SETUP.md](docs/FIREBASE-SETUP.md).
+
+## How the project is laid out
+```
+src/
+  sim/              THE RULES. No graphics, no internet.
+    content.ts        All the numbers: room costs, production rates, hazards, missions, names.  <- tweak the game here
+    types.ts          The shape of a saved station.
+    state.ts          New station, loading old saves, small helpers.
+    tick.ts           What happens every second (production, breaches, escape pods, missions).
+    actions.ts        Everything a player can do, and when it's allowed.
+    sim.test.ts       Automatic checks (run with `npm test`).
+  sync/             SAVING AND SHARING
+    store.ts          The one place the current station lives. UI calls store.dispatch(action).
+    cloud.ts          Firebase co-op (shared station by 6-letter code).
+    firebaseConfig.ts Firebase settings go here.
+  game/
+    StationScene.ts   Draws the station with Phaser (rooms, crew, ship, stars, Earth). Touch, drag, pan, pinch zoom.
+  ui/
+    ui.ts             Menus, buttons, pop-ups (plain HTML).
+    style.css         Menu colours and layout.
+  content/          EDITABLE TEXT (no coding needed)
+    station-log.txt   Space facts. One per line: `tag | fact`.
+    quiz.txt          Quiz questions. One per line: `question | right answer | wrong | wrong`.
+android/            The Android app wrapper (Capacitor). Rarely needs changes.
+.github/workflows/  The automatic APK build.
+docs/               Setup guides and the Firestore security rules.
+```
+
+### Rules for anyone (or any AI) changing the code
+1. The whole game is one plain data object (`StationState`). Keep it JSON-safe: no classes, Dates or `undefined`.
+2. Game rules only go in `src/sim/`. Never use `Math.random()` there: use `rand()` from `rng.ts`, so both phones roll the same dice.
+3. Player changes are **actions** (`actions.ts`). The UI never edits the state directly: it calls `store.dispatch(...)`.
+4. New save fields need a default in `newStation()` and must load from old saves (`migrate()`).
+5. Run `npm test` before pushing. Add a test for new rules.
+
+## Working on the PC (optional)
+Builds happen on GitHub, so this is only needed to try changes on the computer first.
+1. Install Node.js 24 LTS from https://nodejs.org (Windows Installer, .msi).
+2. In the project folder, open a terminal and run `npm install`, then `npm run dev`.
+3. Open the address it prints (for example http://localhost:5173) in Chrome. Press F12 and the phone icon to see it phone-sized.
+
+## Known limits of this prototype
+- Placeholder art (shapes and emoji).
+- In co-op, actions made while a phone is offline are not kept when it reconnects (the shared station wins).
+- No sound yet.
+
+## Ideas for next
+Real art (Gemini-made backgrounds and icons, free asset packs), sound, pirates and aliens,
+room upgrades with looks, crew levelling, the fuel-versus-cargo mission planner, Mason naming the station,
+a second linked station, and landing on the radioactive Earth.

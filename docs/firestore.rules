@@ -1,0 +1,20 @@
+// Firestore security rules for Haven-1.
+// Paste this whole file into: Firebase console > Firestore Database > Rules > Publish.
+//
+// What it allows: anyone signed in to the game (the game signs in automatically,
+// with no account needed) can read and change a station IF they know its 6-letter code.
+// Nobody can list all stations, delete them, or store anything else.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /stations/{code} {
+      allow get: if request.auth != null;
+      allow list: if false;
+      allow create, update: if request.auth != null
+        && code.size() == 6
+        && request.resource.data.json is string
+        && request.resource.data.json.size() < 900000;
+      allow delete: if false;
+    }
+  }
+}

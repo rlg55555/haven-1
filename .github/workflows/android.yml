@@ -1,0 +1,64 @@
+# Builds the Android app (APK) on GitHub's computers every time code is pushed to main,
+# then posts it on the repository's Releases page so it can be installed on the phones.
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: # adds a "Run workflow" button on the Actions tab
+
+permissions:
+  contents: write # needed to create a Release
+
+concurrency:
+  group: android-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Test the game rules
+        run: npm test
+
+      - name: Build the web game
+        run: npm run build
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v4
+
+      - name: Copy the game into the Android project
+        run: npx cap sync android
+
+      - name: Build the APK
+        working-directory: android
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Publish to Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          N: ${{ github.run_number }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk "Haven-1-build-$N.apk"
+          gh release create "build-$N" "Haven-1-build-$N.apk" \
+            --title "Haven-1 build $N" \
+            --notes "Test build $N from commit ${GITHUB_SHA::7}. On the phone: download the .apk below and open it to install." \
+            --latest

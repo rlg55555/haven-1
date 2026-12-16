@@ -38,6 +38,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle # reuse downloaded Android libraries between builds (fewer download hiccups)
 
       - uses: android-actions/setup-android@v4
 

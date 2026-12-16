@@ -8,7 +8,7 @@
  * up with exactly the same station. That's the trick behind co-op syncing.
  */
 import {
-  ALIEN_GRACE_SECONDS, BOARDER_DAMAGE, BOARDER_HP, BOARDER_LOOT, BOARDER_MOVE_SECONDS, BOARDER_THEFT, BOARDING_CHANCE,
+  ALIEN_GRACE_SECONDS, AWAY_AFTER_SECONDS, AWAY_MIN_HEALTH, BACKUP_LIFE_SUPPORT, BOARDING_WARNING_SECONDS, CALM_AFTER_RETURN_SECONDS, BOARDER_DAMAGE, BOARDER_HP, BOARDER_LOOT, BOARDER_MOVE_SECONDS, BOARDER_THEFT, BOARDING_CHANCE,
   GUARD_BONUS, MAX_SKILL, NEIGHBOR_BONUS, PIRATE_GRACE_SECONDS, SKILL_INFO, TRAIN_SECONDS, fightDamage,
   BREACH_CHANCE, BREACH_GRACE_SECONDS, BREACH_HP, BREACH_LEAK, CREW_NEEDS, DATA_PER_FACT, HEAL_RATE,
   MAX_CATCHUP_SECONDS, MISSIONS, POD_CHANCE, RESOURCE_ORDER, ROOM_TYPES, STARVE_DAMAGE, levelMultiplier,
@@ -30,21 +30,39 @@ export function advance(s: StationState, now: number): StationState {
     s.lastTick += (steps - MAX_CATCHUP_SECONDS) * 1000;
     steps = MAX_CATCHUP_SECONDS;
   }
-  for (let i = 0; i < steps; i++) step(s);
+  // Steps more than AWAY_AFTER_SECONDS behind "now" happened while nobody was playing: safe mode.
+  const awaySteps = Math.max(0, steps - AWAY_AFTER_SECONDS);
+  for (let i = 0; i < steps; i++) step(s, i >= awaySteps);
+  if (awaySteps > 0) {
+    // Someone just came back: give them a calm spell before anything bad can happen.
+    s.calmUntil = Math.max(s.calmUntil, s.lastTick + CALM_AFTER_RETURN_SECONDS * 1000);
+    if (awaySteps > 120) addLog(s, s.lastTick, `Welcome back! The station kept working for ${formatAway(awaySteps)} and nothing bad happened.`, 'welcome');
+  }
   return s;
 }
 
-/** One second of game time. */
-export function step(s: StationState): void {
+function formatAway(sec: number): string {
+  if (sec < 3600) return `${Math.round(sec / 60)} minutes`;
+  const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+  return m ? `${h} h ${m} min` : `${h} hours`;
+}
+
+/**
+ * One second of game time.
+ * live = someone has the game open. When false (catching up on time away), rooms keep
+ * working but there are no meteorites, no raids, no fights and no serious injuries.
+ */
+export function step(s: StationState, live = true): void {
   s.lastTick += 1000;
   const t = s.lastTick;
-  applyEconomy(s, true);
+  applyEconomy(s, true, live);
   applyRepairs(s, t);
-  applyHealth(s);
-  applyRandomEvents(s, t);
-  applyMission(s, t);
+  applyHealth(s, live);
+  if (live && t >= s.calmUntil) applyRandomEvents(s, t);
+  else applyEscapePods(s, t);
+  applyMission(s, t, live);
   applyResearch(s, t);
-  applyBoarders(s, t);
+  if (live) applyBoarders(s, t);
   applyGoals(s, t);
   applyTraining(s, t);
 }
@@ -54,7 +72,7 @@ export function step(s: StationState): void {
  * With clamp=false the totals can go past the storage limits; rates() uses
  * that to show "+0.3/s" style numbers in the top bar.
  */
-export function applyEconomy(s: StationState, clamp: boolean): void {
+export function applyEconomy(s: StationState, clamp: boolean, live = true): void {
   const r = s.resources;
   const onBoard = s.crew.filter((c) => !c.away);
 
@@ -63,12 +81,15 @@ export function applyEconomy(s: StationState, clamp: boolean): void {
     r[res] -= amt * onBoard.length;
   }
 
+  // 1b. The Command Deck's backup life support (always on).
+  for (const [res, amt] of Object.entries(BACKUP_LIFE_SUPPORT) as [ResourceId, number][]) r[res] += amt;
+
   // 2. Rooms work.
   const hasPower = r.power > 0;
   for (const room of s.rooms) {
     const def = ROOM_TYPES[room.type];
     if (room.breach) {
-      r.oxygen -= BREACH_LEAK; // air escaping through the hole
+      if (live) r.oxygen -= BREACH_LEAK; // air escaping through the hole
       continue; // a breached room can't produce until it's sealed
     }
     if (!def.makes) continue;
@@ -143,12 +164,14 @@ function applyRepairs(s: StationState, t: number): void {
 }
 
 /** Crew get hurt when oxygen, water or food run out, and slowly heal otherwise. */
-function applyHealth(s: StationState): void {
+function applyHealth(s: StationState, live: boolean): void {
   const r = s.resources;
   const suffering = r.oxygen <= 0 || r.water <= 0 || r.food <= 0;
+  const floor = live ? 0 : AWAY_MIN_HEALTH;
   for (const c of s.crew) {
     if (c.away) continue;
-    c.health = suffering ? Math.max(0, c.health - STARVE_DAMAGE) : Math.min(100, c.health + HEAL_RATE);
+    c.health = suffering ? Math.max(Math.min(c.health, floor), c.health - STARVE_DAMAGE) : Math.min(100, c.health + HEAL_RATE);
+    if (!live && c.health < floor) c.health = Math.min(floor, c.health + HEAL_RATE * 5); // away: patch people up
     c.health = Math.round(c.health * 100) / 100;
   }
 }
@@ -165,7 +188,11 @@ function applyRandomEvents(s: StationState, t: number): void {
       addLog(s, t, `Micrometeorite strike! Hull breach in ${ROOM_TYPES[room.type].label}. Air is leaking!`, 'breach');
     }
   }
-  // Escape pod with a survivor (only if there's a free bed and air to breathe)
+  applyEscapePods(s, t);
+}
+
+/** Escape pods with survivors (these are good news, so they happen while away too). */
+function applyEscapePods(s: StationState, t: number): void {
   if (s.crew.length < beds(s) && s.resources.oxygen > 20 && chance(s, POD_CHANCE)) {
     const c = makeCrew(s);
     s.crew.push(c);
@@ -175,7 +202,7 @@ function applyRandomEvents(s: StationState, t: number): void {
 }
 
 /** Counts down the ship mission and brings home the loot (or trouble). */
-function applyMission(s: StationState, t: number): void {
+function applyMission(s: StationState, t: number, live = true): void {
   const m = s.mission;
   if (!m) return;
   m.remaining -= 1;
@@ -183,7 +210,7 @@ function applyMission(s: StationState, t: number): void {
   const def = MISSIONS[m.kind];
   const team = m.crewIds.map((id) => crewById(s, id)).filter((c): c is CrewMember => !!c);
   const bestPil = Math.max(1, ...team.map((c) => c.skills.pil));
-  const trouble = def ? chance(s, missionDanger(def.danger, bestPil)) : false;
+  const trouble = def && live ? chance(s, missionDanger(def.danger, bestPil)) : false; // no trouble while away
   const mult = pilotMultiplier(bestPil) * cargoMultiplier(team.length || 1) * (trouble ? 1 - TROUBLE_CARGO_LOSS : 1);
   const got: string[] = [];
   if (def) {
@@ -228,8 +255,17 @@ export function guards(s: StationState): CrewMember[] {
 function applyBoarders(s: StationState, t: number): void {
   const age = (t - s.createdAt) / 1000;
   if (!s.boarders) {
-    if (age < PIRATE_GRACE_SECONDS || s.crew.length === 0 || !chance(s, BOARDING_CHANCE)) return;
-    const kind = age > ALIEN_GRACE_SECONDS && chance(s, 0.4) ? 'aliens' : 'pirates';
+    if (!s.incoming) {
+      // Roll for a raid (not during the calm spell after someone comes back). Sensors spot it first.
+      if (t < s.calmUntil || age < PIRATE_GRACE_SECONDS || s.crew.length === 0 || !chance(s, BOARDING_CHANCE)) return;
+      const kind = age > ALIEN_GRACE_SECONDS && chance(s, 0.4) ? 'aliens' : 'pirates';
+      s.incoming = { kind, at: t + BOARDING_WARNING_SECONDS * 1000 };
+      addLog(s, t, `Sensors: a ${kind === 'pirates' ? 'pirate ship' : 'swarm of alien pods'} is closing in! Boarding in ${BOARDING_WARNING_SECONDS} seconds. Get your crew ready.`, 'incoming');
+      return;
+    }
+    if (t < s.incoming.at) return;
+    const kind = s.incoming.kind;
+    s.incoming = null;
     const room = pick(s, s.rooms);
     const hp = BOARDER_HP[kind].base + BOARDER_HP[kind].perCrew * s.crew.length;
     const count = randInt(s, 2, 4);

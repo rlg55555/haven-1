@@ -115,6 +115,10 @@ export interface StationState {
   rooms: Room[];
   crew: CrewMember[];
   mission: Mission | null;
+  /** Raid spotted on sensors: boarders arrive at game time `at`. */
+  incoming: { kind: 'pirates' | 'aliens'; at: number } | null;
+  /** No meteorites or raids before this game time (a calm spell after someone comes back). */
+  calmUntil: number;
   /** Pirates or aliens on board, or null. */
   boarders: Boarders | null;
   /** Index of the current station goal (see GOALS in goals.ts). */

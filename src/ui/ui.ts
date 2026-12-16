@@ -439,16 +439,16 @@ export class GameUI {
   /** A new log entry: show it, and sometimes a related space fact. */
   private announce(e: LogEntry) {
     if (e.tag === 'start') return;
-    const bad = e.tag === 'breach' || e.tag === 'boarding' || e.tag === 'boarding-move';
-    const good = ['pod', 'mission', 'sealed', 'repelled'].includes(e.tag);
+    const bad = e.tag === 'breach' || e.tag === 'boarding' || e.tag === 'boarding-move' || e.tag === 'incoming';
+    const good = ['pod', 'mission', 'sealed', 'repelled', 'welcome', 'rescue'].includes(e.tag);
     const sound: Record<string, Parameters<typeof play>[0]> = {
-      breach: 'alarm', boarding: 'alarm', 'mission-trouble': 'alarm', build: 'build', launch: 'launch',
+      breach: 'alarm', boarding: 'alarm', incoming: 'alarm', 'mission-trouble': 'alarm', build: 'build', launch: 'launch',
       goal: 'goal', repelled: 'good', sealed: 'good', mission: 'good', pod: 'good', skill: 'good',
     };
     if (sound[e.tag]) play(sound[e.tag]);
     if (e.tag === 'mission-trouble') { this.toast(e.text, 'breach'); return; }
     this.toast(e.text, bad ? 'breach' : good ? 'good' : e.tag === 'goal' ? 'goal-done' : '');
-    if ((e.tag === 'breach' || e.tag === 'boarding') && navigator.vibrate) try { navigator.vibrate([120, 60, 120]); } catch { /* not allowed */ }
+    if ((e.tag === 'breach' || e.tag === 'boarding' || e.tag === 'incoming') && navigator.vibrate) try { navigator.vibrate([120, 60, 120]); } catch { /* not allowed */ }
     if (!SHOW_FACT_POPUPS) return;
     if (e.tag === 'fact') {
       const f = LAB_FACTS[this.store.state.factsUnlocked - 1];

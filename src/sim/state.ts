@@ -13,7 +13,7 @@ import { pick, randInt } from './rng';
 import type { CrewMember, LogEntry, Resources, Room, RoomTypeId, StationState } from './types';
 
 /** Current save format version. */
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 2;
 
 /** A fresh station, ready to play. `now` is the current time in ms. */
 export function newStation(now: number, seed: number, name = 'Haven-1'): StationState {
@@ -29,6 +29,8 @@ export function newStation(now: number, seed: number, name = 'Haven-1'): Station
     crew: [],
     mission: null,
     boarders: null,
+    incoming: null,
+    calmUntil: 0,
     goal: 0,
     log: [],
     factsUnlocked: 1,
@@ -101,6 +103,16 @@ export function migrate(raw: unknown): StationState {
   for (const r of RESOURCE_ORDER) if (typeof s.resources[r] !== 'number') s.resources[r] = 0;
   s.stats = { ...base.stats, ...s.stats };
   if (s.boarders === undefined) s.boarders = null;
+  if (s.incoming === undefined) s.incoming = null;
+  if (typeof s.calmUntil !== 'number') s.calmUntil = 0;
+  // Version 1 let raids happen while nobody was playing. One-time rescue for those stations.
+  if ((s.v ?? 1) < 2) {
+    s.boarders = null;
+    for (const c of s.crew) c.health = 100;
+    const c = caps(s);
+    for (const r of ['oxygen', 'water', 'food', 'power'] as const) s.resources[r] = Math.max(s.resources[r], c[r] * 0.6);
+    addLog(s, s.lastTick, 'Rescue crews patched everyone up and restocked the station. Raids no longer happen while nobody is playing.', 'rescue');
+  }
   for (const c of s.crew) if (typeof c.train !== 'number') c.train = 0;
   // Old saves had one pilot (crewId); now a team (crewIds).
   if (s.mission && !Array.isArray(s.mission.crewIds)) s.mission.crewIds = [(s.mission as any).crewId].filter((x) => typeof x === 'number');

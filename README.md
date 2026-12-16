@@ -30,7 +30,11 @@ This is the **first playable prototype**. All art is simple shapes for now.
 - **Log**: events, unlocked **space facts** (Research Lab), and a **quiz** that pays scrap. (Fact pop-ups are switched off for now: `SHOW_FACT_POPUPS` in ui.ts.)
 - **Menu**: rename the station, co-op sharing, new game.
 - If oxygen, water or food hit zero, the crew get hurt. Nobody dies in this version: they get knocked out and recover.
-- The station keeps running while the app is closed (up to 8 hours of catch-up).
+- The station keeps running while the app is closed (up to 8 hours of catch-up). While nobody is playing, rooms keep
+  working but **nothing bad happens**: no meteorites, no raids, and crew stay healthy. After you come back there are
+  3 calm minutes, and raids are always spotted 30 seconds before they board. In co-op, the station counts as
+  attended while either player has the game open.
+- The Command Deck has backup life support, so the station can never get stuck with everyone knocked out.
 
 ## Getting it on the phones
 Every time new code lands on the `main` branch, GitHub builds the Android app by itself

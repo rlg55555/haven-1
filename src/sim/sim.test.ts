@@ -10,12 +10,49 @@ describe('simulation', () => {
     expect(JSON.stringify(a)).toEqual(JSON.stringify(b));
   });
 
-  it('gives the same result whether advanced in one jump or many small ones', () => {
-    const a = advance(newStation(T0, 7), T0 + 600_000);
+  it('gives the same result however the live clock is chopped up', () => {
+    const a = newStation(T0, 7);
     const b = newStation(T0, 7);
-    for (let t = T0; t <= T0 + 600_000; t += 13_337) advance(b, t);
+    for (let t = T0; t <= T0 + 600_000; t += 20_000) advance(a, t);
+    for (let t = T0; t <= T0 + 600_000; t += 7_000) advance(b, t);
+    advance(a, T0 + 600_000);
     advance(b, T0 + 600_000);
     expect(JSON.stringify(a)).toEqual(JSON.stringify(b));
+  });
+
+  it('nothing bad happens while nobody is playing', () => {
+    const s = newStation(T0, 8);
+    s.boarders = { kind: 'pirates', roomId: s.rooms[1].id, hp: 999, maxHp: 999, count: 4, moveIn: 20 };
+    const scrap = s.resources.scrap;
+    advance(s, T0 + 6 * 3_600_000); // 6 hours away
+    expect(s.crew.every((c) => c.health >= 40)).toBe(true);
+    expect(s.rooms.filter((r) => r.breach).length).toBe(0);
+    expect(s.resources.scrap).toBeGreaterThanOrEqual(scrap); // nothing stolen
+    expect(s.calmUntil).toBeGreaterThan(s.lastTick); // calm spell after coming back
+    expect(s.log.some((e) => e.tag === 'welcome')).toBe(true);
+  });
+
+  it('raids are announced before boarders arrive', () => {
+    const s = newStation(T0, 9);
+    s.createdAt = T0 - 3_600_000; // old enough for raids
+    let warned = false;
+    for (let t = T0; t < T0 + 3 * 3_600_000 && !s.boarders; t += 1000) {
+      advance(s, t);
+      if (s.incoming) warned = true;
+    }
+    expect(warned).toBe(true);
+  });
+
+  it('a version 1 save gets the one-time rescue', () => {
+    const s: any = JSON.parse(JSON.stringify(newStation(T0, 10)));
+    s.v = 1;
+    for (const c of s.crew) c.health = 0;
+    s.resources.oxygen = 0;
+    s.boarders = { kind: 'pirates', roomId: s.rooms[1].id, hp: 50, maxHp: 50, count: 3, moveIn: 5 };
+    const m = migrate(s);
+    expect(m.crew.every((c) => c.health === 100)).toBe(true);
+    expect(m.boarders).toBeNull();
+    expect(m.resources.oxygen).toBeGreaterThan(0);
   });
 
   it('starter station is self-sustaining for an hour', () => {

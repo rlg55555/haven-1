@@ -52,7 +52,7 @@ export class StationStore {
       try { s = migrate(JSON.parse(saved)); } catch { s = null; }
     }
     this.state = s ?? newStation(Date.now(), (Math.random() * 2 ** 31) | 0);
-    for (const e of this.state.log) this.seenLog.add(logKey(e));
+    for (const e of this.state.log) if (e.tag !== 'rescue') this.seenLog.add(logKey(e)); // show a rescue note once
     try {
       const sess = JSON.parse(readStorage(SESSION_KEY) ?? 'null');
       if (sess?.mode === 'coop' && typeof sess.code === 'string') this.session = sess;
@@ -93,8 +93,8 @@ export class StationStore {
     advance(this.state, now);
     if (this.state.lastTick !== before) this.emit();
     if (now - this.lastSaved > 5000) this.saveLocal(now);
-    // In co-op, write a "checkpoint" now and then so the shared copy doesn't fall far behind.
-    if (this.session.mode === 'coop' && this.syncStatus === 'online' && now - this.remoteLastTick > 60_000 && now - this.lastCheckpoint > 30_000) {
+    // In co-op, write a "checkpoint" every ~20s so the shared copy stays "attended" (see AWAY_AFTER_SECONDS in content.ts).
+    if (this.session.mode === 'coop' && this.syncStatus === 'online' && now - this.remoteLastTick > 20_000 && now - this.lastCheckpoint > 15_000) {
       this.lastCheckpoint = now;
       const code = this.session.code;
       commitCloudAction(code, { type: 'checkpoint' }).catch(() => undefined);

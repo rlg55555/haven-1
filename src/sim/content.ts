@@ -254,6 +254,21 @@ export const DATA_PER_FACT = 25;
 export const QUIZ_COOLDOWN_SECONDS = 45;
 export const QUIZ_REWARD_SCRAP = 15;
 
+// ---------------------------------------------------------------------------
+// Away from the game (nobody has it open)
+// ---------------------------------------------------------------------------
+
+/** Seconds of catch-up beyond this count as "away": rooms keep working, but nothing bad happens. */
+export const AWAY_AFTER_SECONDS = 30;
+/** After someone comes back, this many calm seconds before meteorites or raids can happen again. */
+export const CALM_AFTER_RETURN_SECONDS = 180;
+/** Raids are spotted this many seconds before the boarders arrive. */
+export const BOARDING_WARNING_SECONDS = 30;
+/** While away, crew health never drops below this. */
+export const AWAY_MIN_HEALTH = 40;
+/** The Command Deck's backup life support: always on, no power or crew needed. Keeps a small crew alive. */
+export const BACKUP_LIFE_SUPPORT: Partial<Record<ResourceId, number>> = { oxygen: 0.25, water: 0.2, food: 0.2 };
+
 /** The longest we "catch up" when nobody has played for a while (8 hours). */
 export const MAX_CATCHUP_SECONDS = 8 * 60 * 60;
 

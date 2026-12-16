@@ -70,6 +70,19 @@ export interface CrewMember {
   color: number;
 }
 
+/** An escape pod drifting by the station, waiting for you to take it aboard or pass. */
+export interface Pod {
+  id: number;
+  /** The survivor inside (not part of the crew until accepted). */
+  survivor: CrewMember;
+  /** Supplies on board, if any. */
+  loot: Partial<Resources>;
+  /** Secret: a pirate is hiding inside! (The UI never shows this.) */
+  stowaway: boolean;
+  /** Seconds before it drifts away. */
+  remaining: number;
+}
+
 /** A boarding party of pirates or aliens loose on the station. */
 export interface Boarders {
   kind: 'pirates' | 'aliens';
@@ -115,6 +128,8 @@ export interface StationState {
   rooms: Room[];
   crew: CrewMember[];
   mission: Mission | null;
+  /** Escape pods waiting outside. */
+  pods: Pod[];
   /** Raid spotted on sensors: boarders arrive at game time `at`. */
   incoming: { kind: 'pirates' | 'aliens'; at: number } | null;
   /** No meteorites or raids before this game time (a calm spell after someone comes back). */
@@ -154,6 +169,8 @@ export type Action =
   | { type: 'assign'; crewId: number; roomId: number | null }
   | { type: 'patch'; roomId: number }
   | { type: 'launchMission'; kind: string; crewIds: number[] }
+  | { type: 'acceptPod'; podId: number }
+  | { type: 'passPod'; podId: number }
   | { type: 'quizAnswer'; correct: boolean }
   | { type: 'rename'; name: string }
   | { type: 'checkpoint' };

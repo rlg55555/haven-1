@@ -113,3 +113,11 @@ select, input[type=text] { font: inherit; font-size: 16px; background: var(--bg)
 .toast.goal-done { border-color: #c792ea; background: #1c1433f2; }
 .crewpick { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
 .crewpick .btn.on { border-color: var(--accent); color: var(--accent); background: #2a1a10; }
+/* ---------- escape pod alert ---------- */
+.pod-alert { display: block; margin: 4px auto 0; background: #0b2533; border: 1px solid var(--cyan); color: var(--ink); border-radius: 99px; padding: 6px 14px; font-size: 14px; font-weight: 600; animation: pulse-cyan 1.2s infinite; }
+@keyframes pulse-cyan { 50% { background: #13465f; } }
+
+/* Re-centre button: shows the whole station again if you get lost */
+#recenter { position: fixed; right: 10px; bottom: calc(76px + var(--safe-bottom)); z-index: 5; width: 44px; height: 44px; border-radius: 50%;
+  background: #0b1424dd; border: 1px solid var(--line); color: var(--ink); font-size: 24px; line-height: 1; }
+#recenter:active { background: #13465f; }

@@ -11,7 +11,7 @@ import {
   ALIEN_GRACE_SECONDS, AWAY_AFTER_SECONDS, AWAY_MIN_HEALTH, BACKUP_LIFE_SUPPORT, BOARDING_WARNING_SECONDS, CALM_AFTER_RETURN_SECONDS, BOARDER_DAMAGE, BOARDER_HP, BOARDER_LOOT, BOARDER_MOVE_SECONDS, BOARDER_THEFT, BOARDING_CHANCE,
   GUARD_BONUS, MAX_SKILL, NEIGHBOR_BONUS, PIRATE_GRACE_SECONDS, SKILL_INFO, TRAIN_SECONDS, fightDamage,
   BREACH_CHANCE, BREACH_GRACE_SECONDS, BREACH_HP, BREACH_LEAK, CREW_NEEDS, DATA_PER_FACT, HEAL_RATE,
-  MAX_CATCHUP_SECONDS, MISSIONS, POD_CHANCE, RESOURCE_ORDER, ROOM_TYPES, STARVE_DAMAGE, levelMultiplier,
+  MAX_CATCHUP_SECONDS, MISSIONS, MAX_WAITING_PODS, POD_CHANCE_EARLY, POD_CHANCE_LATE, POD_EARLY_CREW, POD_LOOT, POD_LOOT_CHANCE, POD_STOWAWAY_CHANCE, POD_WAIT_SECONDS, RESOURCE_ORDER, ROOM_TYPES, STARVE_DAMAGE, levelMultiplier,
   TROUBLE_CARGO_LOSS, TROUBLE_DAMAGE, cargoMultiplier, missionDanger, pilotMultiplier, repairRate, skillMultiplier,
 } from './content';
 import { chance, pick, randInt } from './rng';
@@ -32,10 +32,13 @@ export function advance(s: StationState, now: number): StationState {
   }
   // Steps more than AWAY_AFTER_SECONDS behind "now" happened while nobody was playing: safe mode.
   const awaySteps = Math.max(0, steps - AWAY_AFTER_SECONDS);
-  for (let i = 0; i < steps; i++) step(s, i >= awaySteps);
+  for (let i = 0; i < awaySteps; i++) step(s, false);
   if (awaySteps > 0) {
     // Someone just came back: give them a calm spell before anything bad can happen.
     s.calmUntil = Math.max(s.calmUntil, s.lastTick + CALM_AFTER_RETURN_SECONDS * 1000);
+  }
+  for (let i = awaySteps; i < steps; i++) step(s, true);
+  if (awaySteps > 0) {
     if (awaySteps > 120) addLog(s, s.lastTick, `Welcome back! The station kept working for ${formatAway(awaySteps)} and nothing bad happened.`, 'welcome');
   }
   return s;
@@ -59,7 +62,7 @@ export function step(s: StationState, live = true): void {
   applyRepairs(s, t);
   applyHealth(s, live);
   if (live && t >= s.calmUntil) applyRandomEvents(s, t);
-  else applyEscapePods(s, t);
+  if (live) applyPods(s, t);
   applyMission(s, t, live);
   applyResearch(s, t);
   if (live) applyBoarders(s, t);
@@ -188,17 +191,28 @@ function applyRandomEvents(s: StationState, t: number): void {
       addLog(s, t, `Micrometeorite strike! Hull breach in ${ROOM_TYPES[room.type].label}. Air is leaking!`, 'breach');
     }
   }
-  applyEscapePods(s, t);
 }
 
-/** Escape pods with survivors (these are good news, so they happen while away too). */
-function applyEscapePods(s: StationState, t: number): void {
-  if (s.crew.length < beds(s) && s.resources.oxygen > 20 && chance(s, POD_CHANCE)) {
-    const c = makeCrew(s);
-    s.crew.push(c);
-    s.stats.survivorsRescued++;
-    addLog(s, t, `An escape pod docked! ${c.name} joins the crew.`, 'pod');
+/** Escape pods drift by; the player chooses whether to take each one aboard (actions.ts). */
+function applyPods(s: StationState, t: number): void {
+  for (const p of s.pods) p.remaining -= 1;
+  const gone = s.pods.filter((p) => p.remaining <= 0);
+  for (const p of gone) addLog(s, t, `The escape pod with ${p.survivor.name} drifted away.`, 'pod-gone');
+  s.pods = s.pods.filter((p) => p.remaining > 0);
+
+  const p = s.crew.length < POD_EARLY_CREW ? POD_CHANCE_EARLY : POD_CHANCE_LATE;
+  if (s.pods.length >= MAX_WAITING_PODS || !chance(s, p)) return;
+  const survivor = makeCrew(s);
+  survivor.health = randInt(s, 50, 100);
+  const loot: Partial<Resources> = {};
+  if (chance(s, POD_LOOT_CHANCE)) {
+    const [res, range] = pick(s, Object.entries(POD_LOOT) as [ResourceId, [number, number]][]);
+    loot[res] = randInt(s, range[0], range[1]);
   }
+  const age = (t - s.createdAt) / 1000;
+  const stowaway = age > PIRATE_GRACE_SECONDS && chance(s, POD_STOWAWAY_CHANCE);
+  s.pods.push({ id: survivor.id, survivor, loot, stowaway, remaining: POD_WAIT_SECONDS });
+  addLog(s, t, `An escape pod is drifting by! ${survivor.name} is inside. Take them aboard?`, 'pod-arrived');
 }
 
 /** Counts down the ship mission and brings home the loot (or trouble). */

@@ -33,6 +33,8 @@ export interface SceneHooks {
   buildAt(col: number, row: number): void;
   /** Tapped empty space: close any open menu. */
   tapNothing(): void;
+  /** Tapped an escape pod. */
+  openPods(): void;
 }
 
 interface RoomView {
@@ -75,13 +77,13 @@ export class StationScene extends Phaser.Scene {
   private stars: { obj: Phaser.GameObjects.Arc; speed: number }[] = [];
   private buildType: RoomTypeId | null = null;
   private lastBoarderHp: number | null = null;
+  private podViews = new Map<number, Phaser.GameObjects.Container>();
   private boarderView: { box: Phaser.GameObjects.Container; bar: Phaser.GameObjects.Graphics; figs: Phaser.GameObjects.Container[]; key: string } | null = null;
 
   // touch handling
   private downAt: { x: number; y: number; scrollX: number; scrollY: number } | null = null;
   private moved = false;
   private dragCrew: { id: number; view: CrewView } | null = null;
-  private pinchStart: { dist: number; zoom: number } | null = null;
 
   constructor() {
     super('station');
@@ -102,7 +104,6 @@ export class StationScene extends Phaser.Scene {
       fontFamily: 'system-ui, sans-serif', fontSize: '13px', color: '#9fb3d9', align: 'center',
     }).setOrigin(0.5).setDepth(3);
 
-    this.input.addPointer(1); // allow two fingers for pinch zoom
     this.setupInput();
     this.store.onChange(() => this.sync());
     this.sync();
@@ -173,6 +174,7 @@ export class StationScene extends Phaser.Scene {
     this.syncCrew(s);
     this.drawGhosts();
     this.syncBoarders(s);
+    this.syncPods(s);
     // Ship: hidden while flying a mission
     const m = s.mission;
     this.ship.setVisible(!m);
@@ -318,6 +320,31 @@ export class StationScene extends Phaser.Scene {
     this.boarderView.bar.fillStyle(0xff4d4d, 1).fillRect(10, -16, (ROOM_W - 20) * p, 8);
   }
 
+  /** Escape pods floating above the station with a blinking beacon. */
+  private syncPods(s: StationState) {
+    const alive = new Set(s.pods.map((p) => p.id));
+    for (const [id, v] of this.podViews) if (!alive.has(id)) {
+      this.tweens.add({ targets: v, alpha: 0, x: v.x + 200, duration: 800, onComplete: () => v.destroy() });
+      this.podViews.delete(id);
+    }
+    const top = Math.min(...s.rooms.map((r) => r.row));
+    s.pods.forEach((p, i) => {
+      if (this.podViews.has(p.id)) return;
+      const g = this.add.graphics();
+      g.fillStyle(0xe8eef8, 1).fillEllipse(0, 0, 44, 26);
+      g.fillStyle(0xff8c42, 1).fillRect(-22, -3, 44, 6);
+      g.fillStyle(0x1d2b4f, 1).fillCircle(10, -2, 6);
+      g.fillStyle(0x7fdbff, 0.7).fillCircle(8, -4, 2);
+      const beacon = this.add.circle(-6, -14, 4, 0x7fdbff);
+      this.tweens.add({ targets: beacon, alpha: 0.1, duration: 400, yoyo: true, repeat: -1 });
+      const x = cellX(1 + i * 2) + 40, y = cellY(top) - 70;
+      const c = this.add.container(x - 300, y, [g, beacon]).setDepth(3).setAngle(-10);
+      this.tweens.add({ targets: c, x, duration: 1500, ease: 'Sine.easeOut' });
+      this.tweens.add({ targets: c, y: y - 8, angle: 10, duration: 1800, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+      this.podViews.set(p.id, c);
+    });
+  }
+
   // -------------------------------------------------------------------------
   // Crew figures
   // -------------------------------------------------------------------------
@@ -445,28 +472,91 @@ export class StationScene extends Phaser.Scene {
     return best;
   }
 
+  /**
+   * Touch handling. We track every finger ourselves from the browser's own
+   * pointer events (not Phaser's pointer1/pointer2), so a finger that lifts
+   * over a menu, or a touch the phone cancels, can never get "stuck" down.
+   * One finger = pan (or drag a crew member, or tap). Two fingers = pinch zoom.
+   */
   private setupInput() {
     const cam = this.cameras.main;
-    this.input.on('pointerdown', (p: Phaser.Input.Pointer) => {
-      if (this.input.pointer1.isDown && this.input.pointer2.isDown) {
-        this.pinchStart = { dist: this.pinchDist(), zoom: cam.zoom };
-        this.dragCrew = null;
+    const canvas = this.game.canvas;
+    const fingers = new Map<number, { x: number; y: number }>();
+    let pinch: { dist: number; zoom: number; mid: { x: number; y: number }; world: { x: number; y: number } } | null = null;
+    let tapCancelled = false; // a pinch happened during this touch: don't treat the release as a tap
+
+    /** Converts a browser event position to canvas pixels (canvas is size x dpr). */
+    const toCanvas = (e: PointerEvent) => {
+      const r = canvas.getBoundingClientRect();
+      return { x: (e.clientX - r.left) * (canvas.width / Math.max(1, r.width)), y: (e.clientY - r.top) * (canvas.height / Math.max(1, r.height)) };
+    };
+    const twoFingers = () => {
+      const [a, b] = [...fingers.values()];
+      return { dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+    };
+    const clampZoom = (z: number) => Phaser.Math.Clamp(z, 0.35 * this.dpr, 2.5 * this.dpr);
+    const startPan = (x: number, y: number) => {
+      this.downAt = { x, y, scrollX: cam.scrollX, scrollY: cam.scrollY };
+    };
+    const dropCrew = () => {
+      if (!this.dragCrew) return;
+      this.dragCrew.view.body.setDepth(10).setScale(1);
+      this.dragCrew.view.roomKey = '';
+      this.dragCrew = null;
+      this.sync();
+    };
+    const startPinch = () => {
+      dropCrew();
+      tapCancelled = true;
+      const { dist, mid } = twoFingers();
+      const world = cam.getWorldPoint(mid.x, mid.y);
+      pinch = { dist, zoom: cam.zoom, mid, world: { x: world.x, y: world.y } };
+    };
+    /** Forget every finger (app hidden, window lost focus, etc.). */
+    const resetAll = () => {
+      fingers.clear();
+      pinch = null;
+      dropCrew();
+      this.downAt = null;
+      this.moved = false;
+    };
+    this.resetGestures = resetAll;
+
+    canvas.addEventListener('pointerdown', (e) => {
+      const p = toCanvas(e);
+      fingers.set(e.pointerId, p);
+      try { canvas.setPointerCapture(e.pointerId); } catch { /* old WebViews */ }
+      if (fingers.size >= 2) {
+        if (fingers.size > 2) { // 3+ fingers: keep only the newest two
+          const ids = [...fingers.keys()];
+          for (const id of ids.slice(0, ids.length - 2)) fingers.delete(id);
+        }
+        startPinch();
         return;
       }
-      this.downAt = { x: p.x, y: p.y, scrollX: cam.scrollX, scrollY: cam.scrollY };
+      tapCancelled = false;
+      startPan(p.x, p.y);
       this.moved = false;
       const w = cam.getWorldPoint(p.x, p.y);
       this.dragCrew = this.buildType ? null : this.crewAt(w.x, w.y);
       if (this.dragCrew) this.dragCrew.view.body.setDepth(20).setScale(1.25);
     });
 
-    this.input.on('pointermove', (p: Phaser.Input.Pointer) => {
-      if (this.pinchStart) {
-        const z = Phaser.Math.Clamp(this.pinchStart.zoom * (this.pinchDist() / this.pinchStart.dist), 0.35 * this.dpr, 2.5 * this.dpr);
+    window.addEventListener('pointermove', (e) => {
+      if (!fingers.has(e.pointerId)) return;
+      const p = toCanvas(e);
+      fingers.set(e.pointerId, p);
+      if (pinch && fingers.size === 2) {
+        const { dist, mid } = twoFingers();
+        const z = clampZoom(pinch.zoom * (dist / pinch.dist));
         cam.setZoom(z);
+        // Keep the spot that was between the fingers under the fingers (zoom + pan together).
+        // Phaser camera: world = scroll + size/2 + (screen - size/2) / zoom.
+        const hw = cam.width / 2, hh = cam.height / 2;
+        cam.setScroll(pinch.world.x - hw - (mid.x - hw) / z, pinch.world.y - hh - (mid.y - hh) / z);
         return;
       }
-      if (!this.downAt || !p.isDown) return;
+      if (!this.downAt || fingers.size !== 1) return;
       const dx = p.x - this.downAt.x, dy = p.y - this.downAt.y;
       if (Math.hypot(dx, dy) > 8 * this.dpr) this.moved = true;
       if (this.dragCrew) {
@@ -477,12 +567,18 @@ export class StationScene extends Phaser.Scene {
       }
     });
 
-    this.input.on('pointerup', (p: Phaser.Input.Pointer) => {
-      if (this.pinchStart) {
-        if (!this.input.pointer1.isDown && !this.input.pointer2.isDown) this.pinchStart = null;
-        this.downAt = null;
+    const release = (e: PointerEvent, cancelled: boolean) => {
+      if (!fingers.has(e.pointerId)) return;
+      const p = fingers.get(e.pointerId)!;
+      fingers.delete(e.pointerId);
+      if (pinch || tapCancelled) {
+        pinch = null;
+        // One finger still down after a pinch: carry on panning from where it is now.
+        const rest = [...fingers.values()][0];
+        if (rest) { startPan(rest.x, rest.y); this.moved = true; } else this.downAt = null;
         return;
       }
+      if (cancelled) { dropCrew(); this.downAt = null; return; }
       const w = cam.getWorldPoint(p.x, p.y);
       const cell = this.cellAt(w.x, w.y);
       const s = this.store.state;
@@ -504,22 +600,29 @@ export class StationScene extends Phaser.Scene {
           this.hooks.buildAt(cell.col, cell.row);
         } else {
           const room = cell ? roomAt(s, cell.col, cell.row) : undefined;
+          const pod = [...this.podViews.values()].some((v) => Math.hypot(v.x - w.x, v.y - w.y) < 40);
           if (room) this.hooks.openRoom(room.id);
+          else if (pod) this.hooks.openPods();
           else this.hooks.tapNothing();
         }
       }
       this.downAt = null;
-    });
+    };
+    window.addEventListener('pointerup', (e) => release(e, false));
+    window.addEventListener('pointercancel', (e) => release(e, true));
+    canvas.addEventListener('lostpointercapture', (e) => { if (fingers.has(e.pointerId)) release(e, true); });
+    window.addEventListener('blur', resetAll);
+    document.addEventListener('visibilitychange', resetAll);
 
-    this.input.on('wheel', (_p: unknown, _o: unknown, _dx: number, dy: number) => {
-      cam.setZoom(Phaser.Math.Clamp(cam.zoom * (dy > 0 ? 0.9 : 1.1), 0.35 * this.dpr, 2.5 * this.dpr));
-    });
+    // Mouse wheel zoom (for the browser version).
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      cam.setZoom(clampZoom(cam.zoom * (e.deltaY > 0 ? 0.9 : 1.1)));
+    }, { passive: false });
   }
 
-  private pinchDist() {
-    const a = this.input.pointer1, b = this.input.pointer2;
-    return Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
-  }
+  /** Forgets any fingers still marked as down. Set in setupInput. */
+  resetGestures: () => void = () => {};
 
   /** Zoom and centre so the whole station fits on screen. */
   fitCamera() {

@@ -23,6 +23,7 @@ const hooks = {
   openRoom: (id: number) => ui?.openRoom(id),
   buildAt: (c: number, r: number) => ui?.buildAt(c, r),
   tapNothing: () => ui?.tapNothing(),
+  openPods: () => ui?.openPods(),
 };
 
 const game = new Phaser.Game({

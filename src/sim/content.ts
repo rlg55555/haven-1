@@ -197,8 +197,8 @@ export const CREW_NEEDS: Partial<Record<ResourceId, number>> = {
 export const STARVE_DAMAGE = 0.4;
 /** Health regained per second when needs are met. */
 export const HEAL_RATE = 0.2;
-/** Command Deck beds. */
-export const COMMAND_BEDS = 4;
+/** Command Deck beds (4 starting crew + room for the first 2 escape-pod survivors). */
+export const COMMAND_BEDS = 6;
 /** Beds per Crew Quarters level. */
 export const QUARTERS_BEDS = 4;
 
@@ -245,8 +245,19 @@ export const BOARDER_LOOT = {
   aliens: { scrap: [20, 40] as [number, number], data: [15, 30] as [number, number] },
 };
 
-/** Chance per second that an escape pod with a survivor docks (only if there is a free bed). */
-export const POD_CHANCE = 1 / 150;
+/** Escape pods drifting by. Often while the crew is small (to get things going), rarer later. */
+export const POD_CHANCE_EARLY = 1 / 45; // while crew < POD_EARLY_CREW: about one every 45 seconds
+export const POD_CHANCE_LATE = 1 / 240; // later: about one every 4 minutes
+export const POD_EARLY_CREW = 8;
+/** At most this many pods waiting at once. */
+export const MAX_WAITING_PODS = 2;
+/** Seconds a pod waits before it drifts away. */
+export const POD_WAIT_SECONDS = 120;
+/** Chance a pod carries supplies, and the range for each. */
+export const POD_LOOT_CHANCE = 0.4;
+export const POD_LOOT: Partial<Record<ResourceId, [number, number]>> = { scrap: [10, 30], food: [5, 20], fuel: [3, 10] };
+/** Chance a pod hides a stowaway pirate (only once pirates have started showing up). */
+export const POD_STOWAWAY_CHANCE = 0.1;
 
 /** Research data needed per Station Log fact. */
 export const DATA_PER_FACT = 25;

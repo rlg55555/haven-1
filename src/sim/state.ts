@@ -31,6 +31,7 @@ export function newStation(now: number, seed: number, name = 'Haven-1'): Station
     boarders: null,
     incoming: null,
     calmUntil: 0,
+    pods: [],
     goal: 0,
     log: [],
     factsUnlocked: 1,
@@ -104,6 +105,7 @@ export function migrate(raw: unknown): StationState {
   s.stats = { ...base.stats, ...s.stats };
   if (s.boarders === undefined) s.boarders = null;
   if (s.incoming === undefined) s.incoming = null;
+  if (!Array.isArray(s.pods)) s.pods = [];
   if (typeof s.calmUntil !== 'number') s.calmUntil = 0;
   // Version 1 let raids happen while nobody was playing. One-time rescue for those stations.
   if ((s.v ?? 1) < 2) {

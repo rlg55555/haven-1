@@ -23,7 +23,8 @@ import { isMuted, play, setMuted, unlockAudio } from './sfx';
 type Panel =
   | { kind: 'build' } | { kind: 'crew' } | { kind: 'ship' } | { kind: 'menu' }
   | { kind: 'log'; tab: 'events' | 'facts' | 'quiz' }
-  | { kind: 'room'; roomId: number };
+  | { kind: 'room'; roomId: number }
+  | { kind: 'pods' };
 
 /** Escapes text before putting it into HTML (names come from other players). */
 const esc = (v: unknown) =>
@@ -49,6 +50,8 @@ export class GameUI {
     $('sheet-close').addEventListener('click', () => this.close());
     $('build-cancel').addEventListener('click', () => this.setBuild(null));
     $('station-name').addEventListener('click', () => this.open({ kind: 'menu' }));
+    $('pod-alert').addEventListener('click', () => this.open({ kind: 'pods' }));
+    $('recenter').addEventListener('click', () => { this.scene.resetGestures(); this.scene.fitCamera(); });
     $('goal').addEventListener('click', () => this.toast('Finish the goal to get the reward. A new goal appears right after.'));
     store.onChange(() => this.refresh());
     store.onToast((m) => { this.toast(m); play('error'); });
@@ -77,6 +80,10 @@ export class GameUI {
       this.toast(`${ROOM_TYPES[type].label} built! Drag crew into it to start it working.`, 'good');
       this.setBuild(null);
     }
+  }
+
+  openPods() {
+    if (!this.pendingBuild) this.open({ kind: 'pods' });
   }
 
   tapNothing() {
@@ -138,6 +145,7 @@ export class GameUI {
       case 'ship': title = 'Ship missions'; html = this.shipPanel(s); break;
       case 'log': title = 'Station Log'; html = this.logPanel(s); break;
       case 'menu': title = 'Menu'; html = this.menuPanel(s); break;
+      case 'pods': title = 'Escape pods'; html = this.podsPanel(s); break;
       case 'room': {
         const room = roomById(s, this.panel.roomId);
         if (!room) return this.close();
@@ -183,6 +191,9 @@ export class GameUI {
     const g = GOALS[s.goal];
     const reward = g ? Object.entries(g.reward).map(([r, a]) => `+${a} ${RESOURCE_INFO[r as keyof typeof RESOURCE_INFO].icon}`).join(' ') : '';
     $('goal').innerHTML = g ? `🎯 <b>Goal ${s.goal + 1}:</b> ${esc(g.text)} <span class="muted">(${reward})</span>` : '🎯 All goals done! More are coming in a future build.';
+    const podBtn = $('pod-alert');
+    podBtn.hidden = s.pods.length === 0;
+    podBtn.textContent = s.pods.length === 1 ? '🛟 Escape pod outside! Tap to see who' : `🛟 ${s.pods.length} escape pods outside! Tap to see`;
     // Red outline on the Crew button if anyone is hurt; on Ship when it's back
     const hurt = s.crew.some((cm) => cm.health < 50);
     document.querySelector('#dock [data-panel=crew]')?.classList.toggle('alert', hurt);
@@ -291,6 +302,23 @@ export class GameUI {
       } else html += '<span class="muted">Max level ★★★</span>';
       html += `<button class="btn danger" data-act="demolish" data-room="${room.id}">${this.confirmDemolish === room.id ? 'Tap again to remove' : 'Remove'}</button></div>`;
     }
+    return html;
+  }
+
+  // ------------------------------------------------------------------ escape pods
+
+  private podsPanel(s: StationState) {
+    if (s.pods.length === 0) return '<p class="muted">No pods right now. They drift by now and then, more often while your crew is small.</p>';
+    const free = beds(s) - s.crew.length;
+    let html = `<p class="muted">Survivors are drifting by in escape pods. Take them aboard, or let them drift on. Free bunks: <b>${Math.max(0, free)}</b>.${free <= 0 ? ' Build Crew Quarters to make room.' : ''}</p>`;
+    html += s.pods.map((p) => {
+      const loot = Object.entries(p.loot).map(([r, a]) => `${a} ${RESOURCE_INFO[r as keyof typeof RESOURCE_INFO].icon}`).join(', ');
+      return `<div class="box">${this.crewLine(p.survivor)}
+        <div class="muted">${loot ? `The pod also holds ${loot}. ` : ''}Drifts away in ${Math.ceil(p.remaining)}s.</div>
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button class="btn primary" data-act="pod-accept" data-pod="${p.id}" ${free <= 0 ? 'disabled' : ''}>Take aboard</button>
+          <button class="btn" data-act="pod-pass" data-pod="${p.id}">Pass</button></div></div>`;
+    }).join('');
     return html;
   }
 
@@ -440,10 +468,11 @@ export class GameUI {
   private announce(e: LogEntry) {
     if (e.tag === 'start') return;
     const bad = e.tag === 'breach' || e.tag === 'boarding' || e.tag === 'boarding-move' || e.tag === 'incoming';
-    const good = ['pod', 'mission', 'sealed', 'repelled', 'welcome', 'rescue'].includes(e.tag);
+    const good = ['pod', 'pod-arrived', 'mission', 'sealed', 'repelled', 'welcome', 'rescue'].includes(e.tag);
+    if (e.tag === 'pod-gone') return; // quiet
     const sound: Record<string, Parameters<typeof play>[0]> = {
       breach: 'alarm', boarding: 'alarm', incoming: 'alarm', 'mission-trouble': 'alarm', build: 'build', launch: 'launch',
-      goal: 'goal', repelled: 'good', sealed: 'good', mission: 'good', pod: 'good', skill: 'good',
+      goal: 'goal', 'pod-arrived': 'tap', repelled: 'good', sealed: 'good', mission: 'good', pod: 'good', skill: 'good',
     };
     if (sound[e.tag]) play(sound[e.tag]);
     if (e.tag === 'mission-trouble') { this.toast(e.text, 'breach'); return; }
@@ -530,6 +559,12 @@ export class GameUI {
       case 'fact-close': $('fact-card').hidden = true; break;
       case 'rename': st.dispatch({ type: 'rename', name: ($('rename') as HTMLInputElement).value }); break;
       case 'fit': this.scene.fitCamera(); this.close(); break;
+      case 'pod-accept':
+        if (st.dispatch({ type: 'acceptPod', podId: Number(d.pod) }) && this.store.state.pods.length === 0) this.close();
+        break;
+      case 'pod-pass':
+        if (st.dispatch({ type: 'passPod', podId: Number(d.pod) }) && this.store.state.pods.length === 0) this.close();
+        break;
       case 'mute': setMuted(!isMuted()); this.renderPanel(false); break;
       case 'new-game':
         if (!this.confirmNewGame) { this.confirmNewGame = true; this.renderPanel(false); break; }

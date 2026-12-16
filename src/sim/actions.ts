@@ -13,7 +13,7 @@ import {
   GRID_COLS, GRID_ROWS, MAX_LEVEL, MAX_MISSION_CREW, MISSIONS, missionFuel, PATCH_COST, QUIZ_COOLDOWN_SECONDS, QUIZ_REWARD_SCRAP, ROOM_TYPES,
   upgradeCost,
 } from './content';
-import { addLog, addRoom, canBuildAt, cloneState, crewById, crewInRoom, roomById, slotsFor } from './state';
+import { addLog, addRoom, beds, canBuildAt, cloneState, crewById, crewInRoom, roomById, slotsFor } from './state';
 import { clampResources } from './tick';
 import type { Action, ActionResult, StationState } from './types';
 
@@ -111,6 +111,32 @@ export function applyAction(input: StationState, action: Action): ActionResult {
       for (const c of team) { c!.away = true; c!.roomId = null; }
       s.mission = { kind: action.kind, crewIds: ids, remaining: def.seconds, duration: def.seconds };
       addLog(s, t, `${team.map((c) => c!.name.split(' ')[0]).join(', ')} launched the ship toward the ${def.label}.`, 'launch');
+      break;
+    }
+
+    case 'acceptPod': {
+      const pod = s.pods.find((p) => p.id === action.podId);
+      if (!pod) return fail('That pod has already gone.');
+      if (s.crew.length >= beds(s)) return fail('No free bunk! Build Crew Quarters to make room.');
+      s.pods = s.pods.filter((p) => p !== pod);
+      s.crew.push({ ...pod.survivor, roomId: null, away: false });
+      s.stats.survivorsRescued++;
+      for (const [r, amt] of Object.entries(pod.loot)) res[r as keyof typeof res] += amt ?? 0;
+      const lootText = Object.entries(pod.loot).map(([r, a]) => `${a} ${r}`).join(', ');
+      addLog(s, t, `${pod.survivor.name} joined the crew!${lootText ? ` The pod also had ${lootText}.` : ''}`, 'pod');
+      if (pod.stowaway && !s.boarders) {
+        const cmd = s.rooms.find((r) => r.type === 'command')!;
+        s.boarders = { kind: 'pirates', roomId: cmd.id, hp: 30, maxHp: 30, count: 1, moveIn: 20 };
+        addLog(s, t, 'A stowaway pirate jumped out of the pod into the Command Deck!', 'boarding');
+      }
+      break;
+    }
+
+    case 'passPod': {
+      const pod = s.pods.find((p) => p.id === action.podId);
+      if (!pod) return fail('That pod has already gone.');
+      s.pods = s.pods.filter((p) => p !== pod);
+      addLog(s, t, `You let the pod with ${pod.survivor.name} drift on.`, 'pod-gone');
       break;
     }
 

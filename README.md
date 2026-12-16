@@ -14,6 +14,10 @@ This is the **first playable prototype**. All art is simple shapes for now.
 - **Tap a room** to see it, add crew, upgrade it, or remove it.
 - **Drag a crew member** onto another room to move them. Each crew member has three skills
   (ENG engineering, SCI science, PIL piloting). Put them where their best skill counts.
+- **Move around**: one finger drags the view, two fingers pinch to zoom. The round ⌖ button (bottom right) shows the whole station again.
+- **Escape pods**: survivors drift by in pods (often at first, rarer once you have 8+ crew). Tap the cyan alert or the pod to see who's inside,
+  then **Take aboard** or **Pass**. Each needs a free bunk: the Command Deck sleeps 6, each Crew Quarters level adds 4. Pods can carry
+  a little loot, and now and then a stowaway pirate. Pods only come while someone is playing, and drift away after 2 minutes.
 - **Build**: pick a room, then tap a glowing **+** spot. Rooms cost scrap. Build a **Salvage Bay** early.
 - **Hull breaches**: a micrometeorite punches a hole every few minutes. Air leaks and the room stops.
   Crew in the room fix it (engineers fastest), or tap **Patch now** for scrap.

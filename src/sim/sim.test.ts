@@ -228,3 +228,40 @@ describe('missions v2', () => {
     expect(migrate(s).mission!.crewIds).toEqual([s.crew[0].id]);
   });
 });
+
+describe('escape pods', () => {
+  const live = (s: ReturnType<typeof newStation>, seconds: number) => {
+    for (let i = 1; i <= seconds; i++) advance(s, s.lastTick + 1000);
+  };
+
+  it('pods drift by while playing, and you choose who comes aboard', () => {
+    const s = newStation(T0, 41);
+    live(s, 400);
+    expect(s.pods.length).toBeGreaterThan(0);
+    // Command Deck has 6 beds and 4 crew: room for two survivors straight away
+    const pod = s.pods[0];
+    const first = applyAction(s, { type: 'acceptPod', podId: pod.id });
+    expect(first.ok && first.state.crew.length).toBe(5);
+    // Fill the deck, then the next survivor needs a Crew Quarters
+    s.crew.push({ ...s.crew[0], id: 900 }, { ...s.crew[0], id: 901 });
+    expect(applyAction(s, { type: 'acceptPod', podId: pod.id }).ok).toBe(false);
+    s.resources.scrap = 200;
+    const built = applyAction(s, { type: 'build', roomType: 'quarters', col: 0, row: 3 });
+    if (!built.ok) throw new Error(built.error);
+    const acc = applyAction(built.state, { type: 'acceptPod', podId: pod.id });
+    if (!acc.ok) throw new Error(acc.error);
+    expect(acc.state.crew.length).toBe(7);
+    expect(acc.state.pods.some((p) => p.id === pod.id)).toBe(false);
+  });
+
+  it('passing lets a pod go, and no pods come while nobody is playing', () => {
+    const s = newStation(T0, 42);
+    live(s, 400);
+    const pass = applyAction(s, { type: 'passPod', podId: s.pods[0].id });
+    expect(pass.ok && pass.state.pods.length).toBe(s.pods.length - 1);
+    const away = newStation(T0, 43);
+    advance(away, T0 + 3_600_000);
+    // Only the last 30 seconds count as "playing", so any pod must have arrived then.
+    expect(away.log.filter((e) => e.tag === 'pod-arrived').every((e) => e.t > away.lastTick - 31_000)).toBe(true);
+  });
+});

@@ -84,7 +84,7 @@ describe('actions', () => {
   it('missions use fuel and come back with loot', () => {
     const s = newStation(T0, 1);
     const pilot = s.crew[0];
-    const r = applyAction(s, { type: 'launchMission', kind: 'debris', crewId: pilot.id });
+    const r = applyAction(s, { type: 'launchMission', kind: 'debris', crewIds: [pilot.id] });
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.state.resources.fuel).toBe(10);
@@ -170,5 +170,24 @@ describe('linked rooms and training', () => {
     const before = c.skills[skill];
     advance(s, T0 + 60_000 * before + 2_000);
     expect(s.crew[0].skills[skill]).toBe(Math.min(10, before + 1));
+  });
+});
+
+describe('missions v2', () => {
+  it('bigger crews use more fuel and bring back more', () => {
+    const s = newStation(T0, 31);
+    s.resources.fuel = 50;
+    const one = applyAction(s, { type: 'launchMission', kind: 'debris', crewIds: [s.crew[0].id] });
+    const three = applyAction(s, { type: 'launchMission', kind: 'debris', crewIds: s.crew.slice(0, 3).map((c) => c.id) });
+    if (!one.ok || !three.ok) throw new Error('launch failed');
+    expect(one.state.resources.fuel).toBe(40);
+    expect(three.state.resources.fuel).toBe(30);
+    expect(applyAction(s, { type: 'launchMission', kind: 'debris', crewIds: s.crew.map((c) => c.id) }).ok).toBe(false);
+  });
+
+  it('old saves with a single pilot still load', () => {
+    const s: any = JSON.parse(JSON.stringify(newStation(T0, 32)));
+    s.mission = { kind: 'debris', crewId: s.crew[0].id, remaining: 10, duration: 60 };
+    expect(migrate(s).mission!.crewIds).toEqual([s.crew[0].id]);
   });
 });

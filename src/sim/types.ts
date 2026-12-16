@@ -87,7 +87,8 @@ export interface Boarders {
 export interface Mission {
   /** Which destination from MISSIONS in content.ts. */
   kind: string;
-  crewId: number;
+  /** Who is flying (1 to 3 crew). */
+  crewIds: number[];
   /** Seconds left before the ship returns. */
   remaining: number;
   duration: number;
@@ -148,7 +149,7 @@ export type Action =
   | { type: 'demolish'; roomId: number }
   | { type: 'assign'; crewId: number; roomId: number | null }
   | { type: 'patch'; roomId: number }
-  | { type: 'launchMission'; kind: string; crewId: number }
+  | { type: 'launchMission'; kind: string; crewIds: number[] }
   | { type: 'quizAnswer'; correct: boolean }
   | { type: 'rename'; name: string }
   | { type: 'checkpoint' };

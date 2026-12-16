@@ -270,6 +270,8 @@ export interface MissionType {
   loot: Partial<Record<ResourceId, [number, number]>>;
   /** Chance (0..1) of rescuing a survivor, if there is a free bed. */
   survivorChance: number;
+  /** Base chance (0..1) that something goes wrong: crew get hurt and part of the cargo is lost. Good pilots lower it. */
+  danger: number;
   /**
    * LEARNING HOOK (not used yet): distance and cargo mass, for a future
    * "fuel versus cargo" math mini-game in the mission planner.
@@ -281,19 +283,35 @@ export const MISSIONS: Record<string, MissionType> = {
   debris: {
     label: 'Debris Field',
     blurb: 'A cloud of wrecked satellites nearby. Quick and safe.',
-    fuel: 10, seconds: 60, loot: { scrap: [40, 70] }, survivorChance: 0.05, distanceKm: 40,
+    fuel: 10, seconds: 60, loot: { scrap: [40, 70] }, survivorChance: 0.05, danger: 0.05, distanceKm: 40,
   },
   ice: {
     label: 'Ice Asteroid',
     blurb: 'Chip off ice and melt it into water.',
-    fuel: 20, seconds: 120, loot: { water: [50, 80], scrap: [15, 30] }, survivorChance: 0.1, distanceKm: 300,
+    fuel: 20, seconds: 120, loot: { water: [50, 80], scrap: [15, 30] }, survivorChance: 0.1, danger: 0.15, distanceKm: 300,
   },
   derelict: {
     label: 'Derelict Freighter',
     blurb: 'A drifting cargo ship. Big salvage, and maybe someone still aboard.',
-    fuel: 30, seconds: 180, loot: { scrap: [80, 130], food: [10, 30] }, survivorChance: 0.5, distanceKm: 900,
+    fuel: 30, seconds: 180, loot: { scrap: [80, 130], food: [10, 30] }, survivorChance: 0.5, danger: 0.25, distanceKm: 900,
+  },
+  pirateWreck: {
+    label: 'Pirate Hideout',
+    blurb: 'A wrecked pirate base packed with stolen fuel. Its guns may still work.',
+    fuel: 25, seconds: 150, loot: { scrap: [60, 100], fuel: [20, 40] }, survivorChance: 0.15, danger: 0.4, distanceKm: 600,
   },
 };
+/** Up to this many crew can fly on the ship. */
+export const MAX_MISSION_CREW = 3;
+/** More crew = more mass = more fuel: +50% fuel for each extra crew member. */
+export const missionFuel = (base: number, crew: number) => Math.round(base * (1 + 0.5 * (crew - 1)));
+/** More crew = more hands to carry cargo: +60% loot for each extra crew member. */
+export const cargoMultiplier = (crew: number) => 1 + 0.6 * (crew - 1);
+/** Chance of trouble: base danger, made smaller by the best pilot aboard (Piloting 10 halves it). */
+export const missionDanger = (base: number, bestPil: number) => Math.max(0.02, base * (1.3 - bestPil * 0.08));
+/** When trouble hits: crew lose this much health, and this share of the cargo is lost. */
+export const TROUBLE_DAMAGE = 35;
+export const TROUBLE_CARGO_LOSS = 0.5;
 /** Pilot bonus: Piloting 5 = 1.1x loot, 10 = 1.4x. */
 export const pilotMultiplier = (pil: number) => 0.8 + pil * 0.06;
 

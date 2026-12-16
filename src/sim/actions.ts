@@ -10,7 +10,7 @@
  *   3. call `store.dispatch({ type: '...' })` from the UI
  */
 import {
-  GRID_COLS, GRID_ROWS, MAX_LEVEL, MISSIONS, PATCH_COST, QUIZ_COOLDOWN_SECONDS, QUIZ_REWARD_SCRAP, ROOM_TYPES,
+  GRID_COLS, GRID_ROWS, MAX_LEVEL, MAX_MISSION_CREW, MISSIONS, missionFuel, PATCH_COST, QUIZ_COOLDOWN_SECONDS, QUIZ_REWARD_SCRAP, ROOM_TYPES,
   upgradeCost,
 } from './content';
 import { addLog, addRoom, canBuildAt, cloneState, crewById, crewInRoom, roomById, slotsFor } from './state';
@@ -99,15 +99,18 @@ export function applyAction(input: StationState, action: Action): ActionResult {
       const def = MISSIONS[action.kind];
       if (!def) return fail('Unknown mission.');
       if (s.mission) return fail('The ship is already out.');
-      const c = crewById(s, action.crewId);
-      if (!c) return fail('Pick a pilot.');
-      if (c.health <= 0) return fail(`${c.name} is too hurt to fly.`);
-      if (res.fuel < def.fuel) return fail(`Need ${def.fuel} fuel (you have ${Math.floor(res.fuel)}).`);
-      res.fuel -= def.fuel;
-      c.away = true;
-      c.roomId = null;
-      s.mission = { kind: action.kind, crewId: c.id, remaining: def.seconds, duration: def.seconds };
-      addLog(s, t, `${c.name} launched the ship toward the ${def.label}.`, 'launch');
+      const ids = [...new Set(action.crewIds)];
+      if (ids.length === 0) return fail('Pick at least one crew member to fly.');
+      if (ids.length > MAX_MISSION_CREW) return fail(`The ship holds ${MAX_MISSION_CREW} crew.`);
+      const team = ids.map((id) => crewById(s, id));
+      if (team.some((c) => !c)) return fail('Crew member not found.');
+      for (const c of team) if (c!.health <= 0) return fail(`${c!.name} is too hurt to fly.`);
+      const fuel = missionFuel(def.fuel, ids.length);
+      if (res.fuel < fuel) return fail(`Need ${fuel} fuel (you have ${Math.floor(res.fuel)}).`);
+      res.fuel -= fuel;
+      for (const c of team) { c!.away = true; c!.roomId = null; }
+      s.mission = { kind: action.kind, crewIds: ids, remaining: def.seconds, duration: def.seconds };
+      addLog(s, t, `${team.map((c) => c!.name.split(' ')[0]).join(', ')} launched the ship toward the ${def.label}.`, 'launch');
       break;
     }
 

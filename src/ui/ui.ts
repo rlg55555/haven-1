@@ -11,13 +11,14 @@
 import {
   BUILD_ORDER, DATA_PER_FACT, GOALS, defendersIn, guards, MAX_LEVEL, MISSIONS, PATCH_COST, QUIZ_COOLDOWN_SECONDS, QUIZ_REWARD_SCRAP,
   RESOURCE_INFO, RESOURCE_ORDER, ROOM_TYPES, SKILL_INFO, beds, caps, crewInRoom, rates, roomById, slotsFor,
-  upgradeCost, workerOutput, sameTypeNeighbors, NEIGHBOR_BONUS,
+  upgradeCost, workerOutput, MAX_MISSION_CREW, cargoMultiplier, missionDanger, missionFuel, pilotMultiplier, sameTypeNeighbors, NEIGHBOR_BONUS,
 } from '../sim';
 import type { CrewMember, LogEntry, Room, RoomTypeId, SkillId, StationState } from '../sim';
 import type { StationStore } from '../sync/store';
 import { LAB_FACTS, factFor, randomQuestion, type QuizQuestion } from '../content/learning';
 import type { StationScene } from '../game/StationScene';
 import type { Updater } from '../updates/updater';
+import { isMuted, play, setMuted, unlockAudio } from './sfx';
 
 type Panel =
   | { kind: 'build' } | { kind: 'crew' } | { kind: 'ship' } | { kind: 'menu' }
@@ -38,6 +39,8 @@ export class GameUI {
   private pendingBuild: RoomTypeId | null = null;
   private confirmDemolish = 0;
   private confirmNewGame = false;
+  /** Crew picked in the Ship panel. */
+  private shipCrew: number[] = [];
   private menuMsg = '';
   private lastFactAt = 0;
 
@@ -48,7 +51,9 @@ export class GameUI {
     $('station-name').addEventListener('click', () => this.open({ kind: 'menu' }));
     $('goal').addEventListener('click', () => this.toast('Finish the goal to get the reward. A new goal appears right after.'));
     store.onChange(() => this.refresh());
-    store.onToast((m) => this.toast(m));
+    store.onToast((m) => { this.toast(m); play('error'); });
+    // The first tap anywhere turns sound on (phones require a tap first).
+    document.body.addEventListener('pointerdown', () => unlockAudio(), { capture: true });
     store.onLog((e) => this.announce(e));
     updater.onChange(() => {
       document.querySelector('#dock [data-panel=menu]')?.classList.toggle('alert', updater.phase === 'available');
@@ -295,22 +300,39 @@ export class GameUI {
     const m = s.mission;
     if (m) {
       const def = MISSIONS[m.kind];
-      const pilot = s.crew.find((c) => c.id === m.crewId);
+      const names = m.crewIds.map((id) => s.crew.find((c) => c.id === id)?.name.split(' ')[0] ?? '?').join(', ');
       const p = Math.round((1 - m.remaining / m.duration) * 100);
-      return `<div class="box">🚀 <b>${esc(pilot?.name ?? 'The pilot')}</b> is flying to the <b>${esc(def?.label ?? m.kind)}</b>.
+      return `<div class="box">🚀 <b>${esc(names)}</b> ${m.crewIds.length > 1 ? 'are' : 'is'} flying to the <b>${esc(def?.label ?? m.kind)}</b>.
         <div class="meter"><i style="width:${p}%"></i></div><div class="muted">Back in ${Math.ceil(m.remaining)} seconds.</div></div>`;
     }
-    const pilots = s.crew.filter((c) => !c.away && c.health > 0).sort((a, b) => b.skills.pil - a.skills.pil);
-    const pilotOpts = pilots.map((c) => `<option value="${c.id}">${esc(c.name)} (PIL ${c.skills.pil})</option>`).join('');
-    return `<p class="muted">You have <b>${Math.floor(s.resources.fuel)}</b> 🛢 fuel. Build a Fuel Refinery to make more. Better pilots bring back more.</p>
-      <label class="muted">Pilot</label><select id="pilot">${pilotOpts}</select>` +
-      Object.entries(MISSIONS).map(([kind, d]) => {
-        const can = s.resources.fuel >= d.fuel && pilots.length > 0;
-        const loot = Object.entries(d.loot).map(([r, [a, b]]) => `${a}-${b} ${RESOURCE_INFO[r as keyof typeof RESOURCE_INFO].icon}`).join(', ');
-        return `<div class="row"><div class="icon">🪐</div><div class="grow"><b>${d.label}</b> <span class="muted">· ${d.distanceKm} km · ${d.seconds}s</span>
-          <div class="muted">${esc(d.blurb)}</div><div class="muted">Brings back: ${loot}</div></div>
-          <button class="btn ${can ? 'primary' : ''}" data-act="launch" data-kind="${kind}" ${can ? '' : 'disabled'}>${d.fuel} 🛢</button></div>`;
-      }).join('');
+    const avail = s.crew.filter((c) => !c.away && c.health > 0).sort((a, b) => b.skills.pil - a.skills.pil);
+    // Keep only picks that are still available; default to the best pilot.
+    this.shipCrew = this.shipCrew.filter((id) => avail.some((c) => c.id === id));
+    if (this.shipCrew.length === 0 && avail[0]) this.shipCrew = [avail[0].id];
+    const team = avail.filter((c) => this.shipCrew.includes(c.id));
+    const n = Math.max(1, team.length);
+    const bestPil = Math.max(1, ...team.map((c) => c.skills.pil));
+    const mult = pilotMultiplier(bestPil) * cargoMultiplier(n);
+    let html = `<p class="muted">You have <b>${Math.floor(s.resources.fuel)}</b> 🛢 fuel. More crew carry more cargo but the ship gets heavier and burns more fuel. A good pilot (PIL) makes trouble less likely.</p>
+      <h3>1. Pick the crew (up to ${MAX_MISSION_CREW})</h3><div class="crewpick">` +
+      avail.map((c) => {
+        const on = this.shipCrew.includes(c.id);
+        return `<button class="btn small ${on ? 'on' : ''}" data-act="ship-crew" data-crew="${c.id}">${on ? '✔ ' : ''}${esc(c.name.split(' ')[0])} · PIL ${c.skills.pil}</button>`;
+      }).join('') + `</div>
+      <div class="box">Crew of ${n}: fuel ×${(1 + 0.5 * (n - 1)).toFixed(1)}, cargo ×${cargoMultiplier(n).toFixed(1)}. Best pilot: PIL ${bestPil}.</div>
+      <h3>2. Pick where to go</h3>`;
+    html += Object.entries(MISSIONS).map(([kind, d]) => {
+      const fuel = missionFuel(d.fuel, n);
+      const can = s.resources.fuel >= fuel && team.length > 0;
+      const loot = Object.entries(d.loot).map(([r, [a, b]]) => `${Math.round(a * mult)}-${Math.round(b * mult)} ${RESOURCE_INFO[r as keyof typeof RESOURCE_INFO].icon}`).join(', ');
+      const risk = Math.round(missionDanger(d.danger, bestPil) * 100);
+      return `<div class="row"><div class="icon">🪐</div><div class="grow"><b>${d.label}</b> <span class="muted">· ${d.distanceKm} km · ${d.seconds}s</span>
+        <div class="muted">${esc(d.blurb)}</div>
+        <div class="muted">Brings back about: ${loot}</div>
+        <div class="muted" style="color:${risk >= 25 ? 'var(--bad)' : risk >= 10 ? 'var(--accent)' : 'var(--good)'}">Danger: ${risk}%</div></div>
+        <button class="btn ${can ? 'primary' : ''}" data-act="launch" data-kind="${kind}" ${can ? '' : 'disabled'}>${fuel} 🛢</button></div>`;
+    }).join('');
+    return html;
   }
 
   // ------------------------------------------------------------------ log, facts, quiz
@@ -374,7 +396,8 @@ export class GameUI {
       <div class="muted"><p>Keep <b>oxygen, water, food and power</b> above zero or your crew get hurt. Tap a room to see it. Drag crew between rooms. Build a <b>Salvage Bay</b> early: scrap pays for everything. When a micrometeorite punches a hole, fix it fast: air leaks out! Fuel lets the ship fly missions for loot and survivors.</p></div>
       <h3>Station record</h3>
       <div class="muted">Breaches sealed ${s.stats.breachesSealed} · Missions ${s.stats.missionsFlown} · Survivors rescued ${s.stats.survivorsRescued} · Quizzes right ${s.stats.quizzesCorrect}</div>
-      <p><button class="btn" data-act="fit">Re-centre the view</button>
+      <p><button class="btn" data-act="mute">${isMuted() ? '🔇 Sound is off' : '🔊 Sound is on'}</button>
+      <button class="btn" data-act="fit">Re-centre the view</button>
       <button class="btn danger" data-act="new-game">${this.confirmNewGame ? 'Tap again: erase and restart' : 'New station'}</button></p>`;
   }
 
@@ -418,6 +441,12 @@ export class GameUI {
     if (e.tag === 'start') return;
     const bad = e.tag === 'breach' || e.tag === 'boarding' || e.tag === 'boarding-move';
     const good = ['pod', 'mission', 'sealed', 'repelled'].includes(e.tag);
+    const sound: Record<string, Parameters<typeof play>[0]> = {
+      breach: 'alarm', boarding: 'alarm', 'mission-trouble': 'alarm', build: 'build', launch: 'launch',
+      goal: 'goal', repelled: 'good', sealed: 'good', mission: 'good', pod: 'good', skill: 'good',
+    };
+    if (sound[e.tag]) play(sound[e.tag]);
+    if (e.tag === 'mission-trouble') { this.toast(e.text, 'breach'); return; }
     this.toast(e.text, bad ? 'breach' : good ? 'good' : e.tag === 'goal' ? 'goal-done' : '');
     if ((e.tag === 'breach' || e.tag === 'boarding') && navigator.vibrate) try { navigator.vibrate([120, 60, 120]); } catch { /* not allowed */ }
     if (!SHOW_FACT_POPUPS) return;
@@ -446,6 +475,7 @@ export class GameUI {
 
   private onClick(e: Event) {
     const target = e.target as HTMLElement;
+    if (target.closest('button')) play('tap');
     const dockBtn = target.closest<HTMLButtonElement>('#dock button');
     if (dockBtn) {
       const kind = dockBtn.dataset.panel as Panel['kind'];
@@ -471,9 +501,15 @@ export class GameUI {
         if (st.dispatch({ type: 'demolish', roomId: id })) this.close();
         break;
       }
-      case 'launch': {
-        const pilot = Number(($('pilot') as HTMLSelectElement).value);
-        st.dispatch({ type: 'launchMission', kind: d.kind!, crewId: pilot });
+      case 'launch':
+        if (st.dispatch({ type: 'launchMission', kind: d.kind!, crewIds: this.shipCrew })) this.shipCrew = [];
+        break;
+      case 'ship-crew': {
+        const id = Number(d.crew);
+        if (this.shipCrew.includes(id)) this.shipCrew = this.shipCrew.filter((x) => x !== id);
+        else if (this.shipCrew.length < MAX_MISSION_CREW) this.shipCrew = [...this.shipCrew, id];
+        else this.toast(`The ship holds ${MAX_MISSION_CREW} crew.`);
+        this.renderPanel(false);
         break;
       }
       case 'logtab': this.panel = { kind: 'log', tab: d.tab as 'events' }; this.renderPanel(true); break;
@@ -494,6 +530,7 @@ export class GameUI {
       case 'fact-close': $('fact-card').hidden = true; break;
       case 'rename': st.dispatch({ type: 'rename', name: ($('rename') as HTMLInputElement).value }); break;
       case 'fit': this.scene.fitCamera(); this.close(); break;
+      case 'mute': setMuted(!isMuted()); this.renderPanel(false); break;
       case 'new-game':
         if (!this.confirmNewGame) { this.confirmNewGame = true; this.renderPanel(false); break; }
         st.newSoloGame(); this.scene.fitCamera(); this.close();

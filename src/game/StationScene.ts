@@ -14,6 +14,8 @@ import {
 } from '../sim';
 import type { CrewMember, Room, RoomTypeId, StationState } from '../sim';
 import type { StationStore } from '../sync/store';
+import { play } from '../ui/sfx';
+import { drawRoomInterior, makeEarthTexture, makeNebulaTexture } from './art';
 
 /** Size of one room on screen (in "world" pixels before zoom). */
 export const ROOM_W = 170;
@@ -72,6 +74,7 @@ export class StationScene extends Phaser.Scene {
   private shipAway!: Phaser.GameObjects.Text;
   private stars: { obj: Phaser.GameObjects.Arc; speed: number }[] = [];
   private buildType: RoomTypeId | null = null;
+  private lastBoarderHp: number | null = null;
   private boarderView: { box: Phaser.GameObjects.Container; bar: Phaser.GameObjects.Graphics; figs: Phaser.GameObjects.Container[]; key: string } | null = null;
 
   // touch handling
@@ -114,27 +117,17 @@ export class StationScene extends Phaser.Scene {
   private drawBackdrop() {
     // Stars stay still on screen (scrollFactor 0) with a slow drift.
     const w = 3000, h = 2000;
-    for (let i = 0; i < 220; i++) {
+    makeNebulaTexture(this, 'nebula', 1500, 1000);
+    this.add.image(-400, -300, 'nebula').setOrigin(0).setScale(2.4).setScrollFactor(0.04).setDepth(-12);
+    for (let i = 0; i < 120; i++) {
       const s = this.add.circle(Math.random() * w, Math.random() * h, Math.random() < 0.9 ? 1.2 : 2.2, 0xffffff, 0.3 + Math.random() * 0.7);
       s.setScrollFactor(0.05).setDepth(-10);
       this.stars.push({ obj: s, speed: 0.5 + Math.random() * 2 });
     }
-    // The ruined Earth, glowing orange and red.
-    const earth = this.add.graphics().setScrollFactor(0.15).setDepth(-5);
-    const ex = 900, ey = 1350, er = 520;
-    earth.fillStyle(0x3a0d06, 1).fillCircle(ex, ey, er + 30);
-    earth.fillStyle(0x5c1a0b, 1).fillCircle(ex, ey, er);
-    earth.fillStyle(0x7a2a10, 1);
-    for (let i = 0; i < 14; i++) {
-      const a = (i / 14) * Math.PI * 2;
-      earth.fillCircle(ex + Math.cos(a) * er * 0.6, ey + Math.sin(a) * er * 0.55, 60 + (i % 4) * 25);
-    }
-    earth.fillStyle(0xff6a2a, 0.55);
-    for (let i = 0; i < 26; i++) {
-      const a = Math.random() * Math.PI * 2, d = Math.random() * er * 0.9;
-      earth.fillCircle(ex + Math.cos(a) * d, ey + Math.sin(a) * d, 6 + Math.random() * 16);
-    }
-    earth.lineStyle(10, 0xff7b3a, 0.25).strokeCircle(ex, ey, er + 8);
+    // The ruined Earth, glowing orange and red (painted in art.ts).
+    makeEarthTexture(this, 'earth', 1024);
+    const earth = this.add.image(900, 1350, 'earth').setScale(1.25).setScrollFactor(0.15).setDepth(-5);
+    this.tweens.add({ targets: earth, angle: 360, duration: 600_000, repeat: -1 }); // a very slow spin
   }
 
   /** The docked spaceship, drawn with shapes. */
@@ -152,7 +145,12 @@ export class StationScene extends Phaser.Scene {
     // docking tube to the Command Deck
     g.fillStyle(0x5d6b85, 1).fillRect(48, -9, SHIP_SPACE - 150, 18);
     const label = this.add.text(-14, 30, 'SHIP', { fontFamily: 'system-ui, sans-serif', fontSize: '11px', color: '#9fb3d9' }).setOrigin(0.5, 0);
-    return this.add.container(105, y, [g, label]).setDepth(2);
+    const flame = this.add.triangle(-84, 0, 0, -9, -26, 0, 0, 9, 0xffd23f, 0.9);
+    this.tweens.add({ targets: flame, scaleX: 0.6, alpha: 0.6, duration: 120, yoyo: true, repeat: -1 });
+    // Hull panel lines and windows
+    g.lineStyle(1, 0x5d6b85, 0.8).lineBetween(-40, -22, -40, 22).lineBetween(0, -22, 0, 22);
+    g.fillStyle(0x7fdbff, 0.7).fillCircle(-25, -6, 3).fillCircle(-14, -6, 3).fillCircle(-3 + 12, -6, 3);
+    return this.add.container(105, y, [flame, g, label]).setDepth(2);
   }
 
   // -------------------------------------------------------------------------
@@ -184,10 +182,12 @@ export class StationScene extends Phaser.Scene {
   private makeRoom(room: Room, key: string): RoomView {
     const def = ROOM_TYPES[room.type];
     const bg = this.add.graphics();
+    const props = this.add.graphics();
+    drawRoomInterior(props, room.type, ROOM_W, ROOM_H);
     const label = this.add.text(10, 8, def.label, {
       fontFamily: 'system-ui, sans-serif', fontSize: '15px', fontStyle: 'bold', color: '#ffffff',
     });
-    const icon = this.add.text(ROOM_W - 12, 10, def.icon, { fontSize: '26px' }).setOrigin(1, 0).setAlpha(0.85);
+    const icon = this.add.text(ROOM_W - 8, 6, def.icon, { fontSize: '18px' }).setOrigin(1, 0).setAlpha(0.9);
     const info = this.add.text(10, ROOM_H - 22, '', { fontFamily: 'system-ui, sans-serif', fontSize: '12px', color: '#d6e2ff' });
     const dark = this.add.rectangle(ROOM_W / 2, ROOM_H / 2, ROOM_W, ROOM_H, 0x000000, 0.55).setVisible(false);
 
@@ -210,7 +210,7 @@ export class StationScene extends Phaser.Scene {
     // The breach overlay sits above the crew (depth 12) so the warning is always readable.
     const breach = this.add.container(cellX(room.col), cellY(room.row), [flash, crack, warn, breachBar]).setVisible(false).setDepth(12);
 
-    const box = this.add.container(cellX(room.col), cellY(room.row), [bg, icon, label, info, dark]).setDepth(5);
+    const box = this.add.container(cellX(room.col), cellY(room.row), [bg, props, icon, label, info, dark]).setDepth(5);
     box.once('destroy', () => breach.destroy());
     // Pop-in animation for new rooms
     box.setScale(0.6).setAlpha(0);
@@ -224,7 +224,6 @@ export class StationScene extends Phaser.Scene {
     g.clear();
     g.fillStyle(darker(def.color, 0.55), 1).fillRoundedRect(0, 0, ROOM_W, ROOM_H, 10);
     g.fillStyle(darker(def.color, 0.8), 1).fillRoundedRect(4, 4, ROOM_W - 8, 26, 7);
-    g.fillStyle(0x0b0f1c, 0.55).fillRect(6, ROOM_H - 30, ROOM_W - 12, 3); // floor line
     g.lineStyle(2, def.color, 1).strokeRoundedRect(0, 0, ROOM_W, ROOM_H, 10);
     // Level stars
     for (let i = 0; i < room.level; i++) g.fillStyle(0xffd23f, 1).fillCircle(ROOM_W - 14 - i * 11, ROOM_H - 12, 4);
@@ -277,7 +276,7 @@ export class StationScene extends Phaser.Scene {
       this.boarderView.box.destroy();
       this.boarderView = null;
     }
-    if (!b || !room) return;
+    if (!b || !room) { this.lastBoarderHp = null; return; }
     if (!this.boarderView) {
       const figs: Phaser.GameObjects.Container[] = [];
       const outline = this.add.graphics();
@@ -308,6 +307,12 @@ export class StationScene extends Phaser.Scene {
       this.boarderView = { box, bar, figs, key };
     }
     const p = Math.max(0, b.hp / b.maxHp);
+    // A zap every time the boarders lose health (someone is fighting them)
+    if (this.lastBoarderHp !== null && b.hp < this.lastBoarderHp) {
+      play('fight');
+      for (const f of this.boarderView.figs) this.tweens.add({ targets: f, x: f.x + 4, duration: 50, yoyo: true });
+    }
+    this.lastBoarderHp = b.hp;
     this.boarderView.bar.clear();
     this.boarderView.bar.fillStyle(0x000000, 0.7).fillRect(10, -16, ROOM_W - 20, 8);
     this.boarderView.bar.fillStyle(0xff4d4d, 1).fillRect(10, -16, (ROOM_W - 20) * p, 8);

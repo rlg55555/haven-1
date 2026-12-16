@@ -21,7 +21,12 @@ This is the **first playable prototype**. All art is simple shapes for now.
   if nobody fights them they steal scrap and food and move to the next room. Put crew in that room to fight;
   engineers and pilots hit hardest. Guards in a **Security Post** join every fight. Beat them for loot.
 - **Goals**: the purple bar under the resources is your next goal. Finish it for a reward; there are 18 so far (`src/sim/goals.ts`).
-- **Ship**: spend fuel to fly a pilot to the Debris Field, an Ice Asteroid or a Derelict Freighter for loot, and maybe a survivor.
+- **Ship**: pick 1 to 3 crew and a destination (Debris Field, Ice Asteroid, Pirate Hideout, Derelict Freighter).
+  More crew carry more cargo but burn more fuel. Each trip shows its danger: trouble hurts the crew and loses half
+  the cargo. A good pilot (PIL) lowers the danger.
+- **Rooms**: tap a room to upgrade it (up to level 3: faster output and an extra crew slot each level). Two rooms of the same
+  kind side by side link up for +20% each. Crew slowly get better at the skill their room uses.
+- **Sound**: made in code (`src/ui/sfx.ts`); Menu has an on/off switch.
 - **Log**: events, unlocked **space facts** (Research Lab), and a **quiz** that pays scrap. (Fact pop-ups are switched off for now: `SHOW_FACT_POPUPS` in ui.ts.)
 - **Menu**: rename the station, co-op sharing, new game.
 - If oxygen, water or food hit zero, the crew get hurt. Nobody dies in this version: they get knocked out and recover.
@@ -89,9 +94,8 @@ Builds happen on GitHub, so this is only needed to try changes on the computer f
 3. Open the address it prints (for example http://localhost:5173) in Chrome. Press F12 and the phone icon to see it phone-sized.
 
 ## Known limits of this prototype
-- Placeholder art (shapes and emoji).
+- Art is drawn in code (`src/game/art.ts`), not real illustrations yet.
 - In co-op, actions made while a phone is offline are not kept when it reconnects (the shared station wins).
-- No sound yet.
 
 ## Ideas for next
 Real art (Gemini-made backgrounds and icons, free asset packs), sound, pirates and aliens,

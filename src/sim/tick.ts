@@ -12,7 +12,7 @@ import {
   GUARD_BONUS, MAX_SKILL, NEIGHBOR_BONUS, PIRATE_GRACE_SECONDS, SKILL_INFO, TRAIN_SECONDS, fightDamage,
   BREACH_CHANCE, BREACH_GRACE_SECONDS, BREACH_HP, BREACH_LEAK, CREW_NEEDS, DATA_PER_FACT, HEAL_RATE,
   MAX_CATCHUP_SECONDS, MISSIONS, POD_CHANCE, RESOURCE_ORDER, ROOM_TYPES, STARVE_DAMAGE, levelMultiplier,
-  pilotMultiplier, repairRate, skillMultiplier,
+  TROUBLE_CARGO_LOSS, TROUBLE_DAMAGE, cargoMultiplier, missionDanger, pilotMultiplier, repairRate, skillMultiplier,
 } from './content';
 import { chance, pick, randInt } from './rng';
 import { GOALS } from './goals';
@@ -174,35 +174,42 @@ function applyRandomEvents(s: StationState, t: number): void {
   }
 }
 
-/** Counts down the ship mission and brings home the loot. */
+/** Counts down the ship mission and brings home the loot (or trouble). */
 function applyMission(s: StationState, t: number): void {
   const m = s.mission;
   if (!m) return;
   m.remaining -= 1;
   if (m.remaining > 0) return;
   const def = MISSIONS[m.kind];
-  const pilot = crewById(s, m.crewId);
-  const bonus = pilotMultiplier(pilot?.skills.pil ?? 5);
+  const team = m.crewIds.map((id) => crewById(s, id)).filter((c): c is CrewMember => !!c);
+  const bestPil = Math.max(1, ...team.map((c) => c.skills.pil));
+  const trouble = def ? chance(s, missionDanger(def.danger, bestPil)) : false;
+  const mult = pilotMultiplier(bestPil) * cargoMultiplier(team.length || 1) * (trouble ? 1 - TROUBLE_CARGO_LOSS : 1);
   const got: string[] = [];
   if (def) {
     for (const [res, range] of Object.entries(def.loot) as [ResourceId, [number, number]][]) {
-      const amt = Math.round(randInt(s, range[0], range[1]) * bonus);
+      const amt = Math.round(randInt(s, range[0], range[1]) * mult);
       s.resources[res] += amt;
       got.push(`${amt} ${res}`);
     }
   }
   clampResources(s);
-  if (pilot) pilot.away = false;
+  for (const c of team) {
+    c.away = false;
+    if (trouble) c.health = Math.max(0, c.health - TROUBLE_DAMAGE);
+  }
   s.mission = null;
   s.stats.missionsFlown++;
-  let text = `The ship is back from ${def?.label ?? 'its mission'} with ${got.join(', ') || 'nothing'}.`;
+  let text = trouble
+    ? `Trouble at the ${def?.label ?? 'target'}! The crew got hurt and lost half the cargo, but made it home with ${got.join(', ') || 'nothing'}.`
+    : `The ship is back from the ${def?.label ?? 'mission'} with ${got.join(', ') || 'nothing'}.`;
   if (def && s.crew.length < beds(s) && chance(s, def.survivorChance)) {
     const c = makeCrew(s);
     s.crew.push(c);
     s.stats.survivorsRescued++;
     text += ` They rescued ${c.name}!`;
   }
-  addLog(s, t, text, 'mission');
+  addLog(s, t, text, trouble ? 'mission-trouble' : 'mission');
 }
 
 /** Crew who fight boarders in a room: whoever works there (or rests there, for the Command Deck). */

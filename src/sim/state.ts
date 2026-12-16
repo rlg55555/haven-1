@@ -102,6 +102,8 @@ export function migrate(raw: unknown): StationState {
   s.stats = { ...base.stats, ...s.stats };
   if (s.boarders === undefined) s.boarders = null;
   for (const c of s.crew) if (typeof c.train !== 'number') c.train = 0;
+  // Old saves had one pilot (crewId); now a team (crewIds).
+  if (s.mission && !Array.isArray(s.mission.crewIds)) s.mission.crewIds = [(s.mission as any).crewId].filter((x) => typeof x === 'number');
   s.v = SAVE_VERSION;
   return s;
 }

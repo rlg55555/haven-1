@@ -148,3 +148,27 @@ describe('boarders and goals', () => {
     expect(m.stats.boardersRepelled).toBe(0);
   });
 });
+
+describe('linked rooms and training', () => {
+  it('same-type neighbours make more', () => {
+    const s = newStation(T0, 21);
+    s.resources.scrap = 200;
+    const life = roomAt(s, 2, 2)!;
+    const before = rates(s).oxygen;
+    const r = applyAction(s, { type: 'build', roomType: 'lifesupport', col: 3, row: 2 });
+    if (!r.ok) throw new Error(r.error);
+    expect(rates(r.state).oxygen).toBeGreaterThan(before);
+    expect(life).toBeTruthy();
+  });
+
+  it('crew improve the skill their room uses', () => {
+    const s = newStation(T0, 22);
+    s.createdAt = T0 + 1e9; // no meteorites or boarders during this test
+    const c = s.crew[0];
+    const room = s.rooms.find((r) => r.id === c.roomId)!;
+    const skill = room.type === 'solar' ? 'eng' : 'sci';
+    const before = c.skills[skill];
+    advance(s, T0 + 60_000 * before + 2_000);
+    expect(s.crew[0].skills[skill]).toBe(Math.min(10, before + 1));
+  });
+});

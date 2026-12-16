@@ -170,6 +170,11 @@ export const levelMultiplier = (level: number) => 1 + 0.5 * (level - 1);
 export const upgradeCost = (base: number, level: number) => Math.round(base * (level === 1 ? 1.5 : 2.5));
 /** Crew slots: level 1 = base, each level adds one. */
 export const workerSlots = (base: number, level: number) => (base === 0 ? 0 : base + (level - 1));
+/** Rooms of the same type side by side work together: +20% output for each matching neighbour. */
+export const NEIGHBOR_BONUS = 0.2;
+/** Training: seconds of work per current skill point to gain +1 (skill 5 -> 6 takes 5 x 60s = 5 minutes). */
+export const TRAIN_SECONDS = 60;
+export const MAX_SKILL = 10;
 /** How good a worker is: skill 5 = 1.0x, skill 10 = 1.4x, skill 1 = 0.68x. */
 export const skillMultiplier = (skill: number) => 0.6 + skill * 0.08;
 

@@ -77,6 +77,7 @@ export function makeCrew(s: StationState): CrewMember {
     health: 100,
     roomId: null,
     away: false,
+    train: 0,
     color: pick(s, SUIT_COLORS),
   };
 }
@@ -100,6 +101,7 @@ export function migrate(raw: unknown): StationState {
   for (const r of RESOURCE_ORDER) if (typeof s.resources[r] !== 'number') s.resources[r] = 0;
   s.stats = { ...base.stats, ...s.stats };
   if (s.boarders === undefined) s.boarders = null;
+  for (const c of s.crew) if (typeof c.train !== 'number') c.train = 0;
   s.v = SAVE_VERSION;
   return s;
 }

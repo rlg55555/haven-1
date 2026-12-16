@@ -11,7 +11,7 @@
 import {
   BUILD_ORDER, DATA_PER_FACT, GOALS, defendersIn, guards, MAX_LEVEL, MISSIONS, PATCH_COST, QUIZ_COOLDOWN_SECONDS, QUIZ_REWARD_SCRAP,
   RESOURCE_INFO, RESOURCE_ORDER, ROOM_TYPES, SKILL_INFO, beds, caps, crewInRoom, rates, roomById, slotsFor,
-  upgradeCost, workerOutput,
+  upgradeCost, workerOutput, sameTypeNeighbors, NEIGHBOR_BONUS,
 } from '../sim';
 import type { CrewMember, LogEntry, Room, RoomTypeId, SkillId, StationState } from '../sim';
 import type { StationStore } from '../sync/store';
@@ -186,7 +186,7 @@ export class GameUI {
   // ------------------------------------------------------------------ build
 
   private buildPanel(s: StationState) {
-    return `<p class="muted">Rooms must touch another room. You have <b>${Math.floor(s.resources.scrap)}</b> 🔩 scrap.</p>` +
+    return `<p class="muted">Rooms must touch another room. Two of the same kind side by side link up for +20% each. You have <b>${Math.floor(s.resources.scrap)}</b> 🔩 scrap.</p>` +
       BUILD_ORDER.map((type) => {
         const d = ROOM_TYPES[type];
         const can = s.resources.scrap >= d.cost;
@@ -200,7 +200,7 @@ export class GameUI {
 
   private crewPanel(s: StationState) {
     const roomsForSelect = s.rooms.filter((r) => slotsFor(r) > 0);
-    return `<p class="muted">Tip: you can also drag a crew member onto a room. Match their best skill to the room for a bonus.</p>` +
+    return `<p class="muted">Tip: drag a crew member onto a room. Match their best skill to the room for a bonus. Crew slowly improve the skill their room uses.</p>` +
       s.crew.map((c) => {
         const opts = [`<option value="rest" ${c.roomId === null ? 'selected' : ''}>Resting (Command Deck)</option>`]
           .concat(roomsForSelect.map((r) => {
@@ -250,10 +250,12 @@ export class GameUI {
     }
     html += `<p class="muted">${esc(d.blurb)}</p>`;
     if (d.makes) {
-      const out = workerOutput(room, workers);
+      const nb = sameTypeNeighbors(s, room);
+      const out = workerOutput(room, workers, nb);
       const info = RESOURCE_INFO[d.makes];
       const noPower = d.power > 0 && s.resources.power <= 0 && workers.length > 0;
       html += `<div class="box">Makes <b>${out.toFixed(2)}</b> ${info.icon} ${info.label} per second${d.skill ? ` · best skill: <b>${SKILL_INFO[d.skill].label}</b>` : ''}
+        ${nb ? `<div style="color:var(--good)">🔗 Linked with ${nb} matching room${nb > 1 ? 's' : ''} next door: +${Math.round(nb * NEIGHBOR_BONUS * 100)}%</div>` : '<div class="muted">Tip: build another one right next to it for a +20% link bonus.</div>'}
         ${noPower ? '<div style="color:var(--bad)">⚡ No power! Build or staff a Solar Array.</div>' : ''}</div>`;
     }
     if (room.type === 'command') {

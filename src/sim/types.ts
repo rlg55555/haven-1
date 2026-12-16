@@ -64,6 +64,8 @@ export interface CrewMember {
   roomId: number | null;
   /** True while flying a ship mission. */
   away: boolean;
+  /** Seconds of work toward the next skill point (in the skill their room uses). */
+  train: number;
   /** Suit colour, a number like 0xff8800, so each crew member looks a bit different. */
   color: number;
 }

@@ -248,10 +248,20 @@ export class StationScene extends Phaser.Scene {
   private drawLinks(s: StationState) {
     const g = this.links;
     g.clear();
-    g.fillStyle(0x4a5670, 1);
     for (const r of s.rooms) {
-      if (roomAt(s, r.col + 1, r.row)) g.fillRect(cellX(r.col) + ROOM_W - 2, cellY(r.row) + ROOM_H / 2 - 12, GAP + 4, 24);
-      if (roomAt(s, r.col, r.row + 1)) g.fillRect(cellX(r.col) + ROOM_W / 2 - 12, cellY(r.row) + ROOM_H - 2, 24, GAP + 4);
+      // Same-type neighbours get a wide glowing link in the room's colour (they share a +20% bonus).
+      const right = roomAt(s, r.col + 1, r.row);
+      if (right) {
+        const linked = right.type === r.type;
+        g.fillStyle(linked ? ROOM_TYPES[r.type].color : 0x4a5670, 1);
+        g.fillRect(cellX(r.col) + ROOM_W - 2, cellY(r.row) + (linked ? 10 : ROOM_H / 2 - 12), GAP + 4, linked ? ROOM_H - 20 : 24);
+      }
+      const below = roomAt(s, r.col, r.row + 1);
+      if (below) {
+        const linked = below.type === r.type;
+        g.fillStyle(linked ? ROOM_TYPES[r.type].color : 0x4a5670, 1);
+        g.fillRect(cellX(r.col) + (linked ? 10 : ROOM_W / 2 - 12), cellY(r.row) + ROOM_H - 2, linked ? ROOM_W - 20 : 24, GAP + 4);
+      }
     }
   }
 

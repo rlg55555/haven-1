@@ -9,7 +9,7 @@
  */
 import {
   ALIEN_GRACE_SECONDS, BOARDER_DAMAGE, BOARDER_HP, BOARDER_LOOT, BOARDER_MOVE_SECONDS, BOARDER_THEFT, BOARDING_CHANCE,
-  GUARD_BONUS, PIRATE_GRACE_SECONDS, fightDamage,
+  GUARD_BONUS, MAX_SKILL, NEIGHBOR_BONUS, PIRATE_GRACE_SECONDS, SKILL_INFO, TRAIN_SECONDS, fightDamage,
   BREACH_CHANCE, BREACH_GRACE_SECONDS, BREACH_HP, BREACH_LEAK, CREW_NEEDS, DATA_PER_FACT, HEAL_RATE,
   MAX_CATCHUP_SECONDS, MISSIONS, POD_CHANCE, RESOURCE_ORDER, ROOM_TYPES, STARVE_DAMAGE, levelMultiplier,
   pilotMultiplier, repairRate, skillMultiplier,
@@ -46,6 +46,7 @@ export function step(s: StationState): void {
   applyResearch(s, t);
   applyBoarders(s, t);
   applyGoals(s, t);
+  applyTraining(s, t);
 }
 
 /**
@@ -80,7 +81,7 @@ export function applyEconomy(s: StationState, clamp: boolean): void {
     const okIngredients = Object.entries(uses).every(([res, amt]) => r[res as ResourceId] >= (amt ?? 0) * workers.length);
     if (!okIngredients) continue;
 
-    r[def.makes] += workerOutput(room, workers);
+    r[def.makes] += workerOutput(room, workers, sameTypeNeighbors(s, room));
     for (const [res, amt] of Object.entries(uses)) r[res as ResourceId] -= (amt ?? 0) * workers.length;
     for (const [res, amt] of Object.entries(def.bonus ?? {})) r[res as ResourceId] += (amt ?? 0) * workers.length;
     r.power -= def.power;
@@ -90,11 +91,32 @@ export function applyEconomy(s: StationState, clamp: boolean): void {
 }
 
 /** How much a room makes per second with these workers (ignoring power and breaches). */
-export function workerOutput(room: Room, workers: CrewMember[]): number {
+export function workerOutput(room: Room, workers: CrewMember[], neighbors = 0): number {
   const def = ROOM_TYPES[room.type];
   let made = 0;
   for (const w of workers) if (w.health > 0) made += def.rate * skillMultiplier(def.skill ? w.skills[def.skill] : 5);
-  return made * levelMultiplier(room.level);
+  return made * levelMultiplier(room.level) * (1 + NEIGHBOR_BONUS * neighbors);
+}
+
+/** How many rooms of the same type touch this room (they work together for a bonus). */
+export function sameTypeNeighbors(s: StationState, room: Room): number {
+  return s.rooms.filter((r) => r.type === room.type && Math.abs(r.col - room.col) + Math.abs(r.row - room.row) === 1).length;
+}
+
+/** Crew slowly get better at the skill their room uses. */
+function applyTraining(s: StationState, t: number): void {
+  for (const c of s.crew) {
+    if (c.away || c.health <= 0 || c.roomId === null) continue;
+    const room = s.rooms.find((r) => r.id === c.roomId);
+    const skill = room ? ROOM_TYPES[room.type].skill : null;
+    if (!room || !skill || room.breach || c.skills[skill] >= MAX_SKILL) continue;
+    c.train = (c.train ?? 0) + 1;
+    if (c.train >= TRAIN_SECONDS * c.skills[skill]) {
+      c.train = 0;
+      c.skills[skill]++;
+      addLog(s, t, `${c.name} got better at ${SKILL_INFO[skill].label} (now ${c.skills[skill]}).`, 'skill');
+    }
+  }
 }
 
 /** Keeps every resource between 0 and its storage limit. */

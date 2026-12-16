@@ -8,11 +8,14 @@
  * up with exactly the same station. That's the trick behind co-op syncing.
  */
 import {
+  ALIEN_GRACE_SECONDS, BOARDER_DAMAGE, BOARDER_HP, BOARDER_LOOT, BOARDER_MOVE_SECONDS, BOARDER_THEFT, BOARDING_CHANCE,
+  GUARD_BONUS, PIRATE_GRACE_SECONDS, fightDamage,
   BREACH_CHANCE, BREACH_GRACE_SECONDS, BREACH_HP, BREACH_LEAK, CREW_NEEDS, DATA_PER_FACT, HEAL_RATE,
   MAX_CATCHUP_SECONDS, MISSIONS, POD_CHANCE, RESOURCE_ORDER, ROOM_TYPES, STARVE_DAMAGE, levelMultiplier,
   pilotMultiplier, repairRate, skillMultiplier,
 } from './content';
 import { chance, pick, randInt } from './rng';
+import { GOALS } from './goals';
 import { addLog, beds, caps, crewById, crewInRoom, makeCrew } from './state';
 import type { CrewMember, ResourceId, Resources, Room, StationState } from './types';
 
@@ -41,6 +44,8 @@ export function step(s: StationState): void {
   applyRandomEvents(s, t);
   applyMission(s, t);
   applyResearch(s, t);
+  applyBoarders(s, t);
+  applyGoals(s, t);
 }
 
 /**
@@ -66,6 +71,7 @@ export function applyEconomy(s: StationState, clamp: boolean): void {
       continue; // a breached room can't produce until it's sealed
     }
     if (!def.makes) continue;
+    if (s.boarders?.roomId === room.id) continue; // boarders have taken over this room
     const workers = crewInRoom(s, room.id).filter((c) => c.health > 0);
     if (workers.length === 0) continue;
     if (def.power > 0 && !hasPower) continue; // lights out
@@ -175,6 +181,92 @@ function applyMission(s: StationState, t: number): void {
     text += ` They rescued ${c.name}!`;
   }
   addLog(s, t, text, 'mission');
+}
+
+/** Crew who fight boarders in a room: whoever works there (or rests there, for the Command Deck). */
+export function defendersIn(s: StationState, roomId: number): CrewMember[] {
+  const room = s.rooms.find((r) => r.id === roomId);
+  return s.crew.filter((c) => !c.away && c.health > 0 && (c.roomId === roomId || (room?.type === 'command' && c.roomId === null)));
+}
+
+/** Guards in Security Posts. They join every fight. */
+export function guards(s: StationState): CrewMember[] {
+  const posts = new Set(s.rooms.filter((r) => r.type === 'security' && !r.breach).map((r) => r.id));
+  return s.crew.filter((c) => !c.away && c.health > 0 && c.roomId !== null && posts.has(c.roomId));
+}
+
+/** Pirates and aliens: arriving, fighting, stealing and moving around. */
+function applyBoarders(s: StationState, t: number): void {
+  const age = (t - s.createdAt) / 1000;
+  if (!s.boarders) {
+    if (age < PIRATE_GRACE_SECONDS || s.crew.length === 0 || !chance(s, BOARDING_CHANCE)) return;
+    const kind = age > ALIEN_GRACE_SECONDS && chance(s, 0.4) ? 'aliens' : 'pirates';
+    const room = pick(s, s.rooms);
+    const hp = BOARDER_HP[kind].base + BOARDER_HP[kind].perCrew * s.crew.length;
+    const count = randInt(s, 2, 4);
+    s.boarders = { kind, roomId: room.id, hp, maxHp: hp, count, moveIn: BOARDER_MOVE_SECONDS };
+    const who = kind === 'pirates' ? `${count} pirates cut through the hull` : `${count} aliens crawled out of a vent`;
+    addLog(s, t, `Intruder alert! ${who} in the ${ROOM_TYPES[room.type].label}! Send crew to fight them.`, 'boarding');
+    return;
+  }
+  const b = s.boarders;
+  const room = s.rooms.find((r) => r.id === b.roomId);
+  if (!room) { s.boarders = null; return; }
+  const fighters = defendersIn(s, room.id);
+  const guardList = guards(s).filter((g) => !fighters.includes(g));
+  let damage = 0;
+  for (const c of fighters) damage += fightDamage(c.skills.eng, c.skills.pil);
+  for (const c of guardList) damage += fightDamage(c.skills.eng, c.skills.pil) * GUARD_BONUS;
+  b.hp = Math.round((b.hp - damage) * 100) / 100;
+
+  if (b.hp <= 0) {
+    const loot = BOARDER_LOOT[b.kind] as Partial<Record<ResourceId, [number, number]>>;
+    const got: string[] = [];
+    for (const [res, range] of Object.entries(loot) as [ResourceId, [number, number]][]) {
+      const amt = randInt(s, range[0], range[1]);
+      s.resources[res] += amt;
+      got.push(`${amt} ${res}`);
+    }
+    clampResources(s);
+    s.stats.boardersRepelled++;
+    addLog(s, t, `The ${b.kind} are beaten! The crew grabbed ${got.join(' and ')} from them.`, 'repelled');
+    s.boarders = null;
+    return;
+  }
+
+  const all = [...fighters, ...guardList];
+  if (all.length > 0) {
+    // Boarders hit back, spread across everyone fighting.
+    const hit = (BOARDER_DAMAGE[b.kind] * b.count) / all.length;
+    for (const c of all) c.health = Math.max(0, Math.round((c.health - hit) * 100) / 100);
+    b.moveIn = BOARDER_MOVE_SECONDS;
+    return;
+  }
+  // Nobody is fighting: they steal, then move on.
+  for (const [res, amt] of Object.entries(BOARDER_THEFT) as [ResourceId, number][]) {
+    s.resources[res] = Math.max(0, s.resources[res] - amt * b.count / 2);
+  }
+  b.moveIn -= 1;
+  if (b.moveIn <= 0) {
+    const next = s.rooms.filter((r) => Math.abs(r.col - room.col) + Math.abs(r.row - room.row) === 1);
+    if (next.length) {
+      const to = pick(s, next);
+      b.roomId = to.id;
+      addLog(s, t, `The ${b.kind} moved into the ${ROOM_TYPES[to.type].label}.`, 'boarding-move');
+    }
+    b.moveIn = BOARDER_MOVE_SECONDS;
+  }
+}
+
+/** Checks the current station goal and pays out the reward. */
+function applyGoals(s: StationState, t: number): void {
+  const g = GOALS[s.goal];
+  if (!g || !g.done(s)) return;
+  for (const [res, amt] of Object.entries(g.reward) as [ResourceId, number][]) s.resources[res] += amt;
+  clampResources(s);
+  const reward = Object.entries(g.reward).map(([r, a]) => `${a} ${r}`).join(', ');
+  addLog(s, t, `Goal complete: ${g.text}. Reward: ${reward}.`, 'goal');
+  s.goal++;
 }
 
 /** Research data unlocks Station Log facts. */

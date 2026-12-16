@@ -32,7 +32,8 @@ export type RoomTypeId =
   | 'refinery'
   | 'quarters'
   | 'storage'
-  | 'lab';
+  | 'lab'
+  | 'security';
 
 export interface Breach {
   /** Repair points left. Crew working in the room reduce this; at 0 the hole is sealed. */
@@ -67,6 +68,20 @@ export interface CrewMember {
   color: number;
 }
 
+/** A boarding party of pirates or aliens loose on the station. */
+export interface Boarders {
+  kind: 'pirates' | 'aliens';
+  /** Room they are in now. */
+  roomId: number;
+  /** Health left for the whole party. 0 = defeated. */
+  hp: number;
+  maxHp: number;
+  /** How many there are (just for drawing and text). */
+  count: number;
+  /** Seconds until they move to another room if nobody fights them. */
+  moveIn: number;
+}
+
 export interface Mission {
   /** Which destination from MISSIONS in content.ts. */
   kind: string;
@@ -97,6 +112,10 @@ export interface StationState {
   rooms: Room[];
   crew: CrewMember[];
   mission: Mission | null;
+  /** Pirates or aliens on board, or null. */
+  boarders: Boarders | null;
+  /** Index of the current station goal (see GOALS in goals.ts). */
+  goal: number;
   log: LogEntry[];
   /** How many Station Log facts have been unlocked by the Research Lab. */
   factsUnlocked: number;
@@ -111,6 +130,7 @@ export interface StationState {
     missionsFlown: number;
     survivorsRescued: number;
     quizzesCorrect: number;
+    boardersRepelled: number;
   };
 }
 

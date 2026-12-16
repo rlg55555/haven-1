@@ -4,4 +4,5 @@ export * from './content';
 export * from './state';
 export * from './tick';
 export * from './actions';
+export * from './goals';
 export { rand } from './rng';

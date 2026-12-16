@@ -28,12 +28,14 @@ export function newStation(now: number, seed: number, name = 'Haven-1'): Station
     rooms: [],
     crew: [],
     mission: null,
+    boarders: null,
+    goal: 0,
     log: [],
     factsUnlocked: 1,
     lastQuizAt: 0,
     nextRoomId: 1,
     nextCrewId: 1,
-    stats: { breachesSealed: 0, missionsFlown: 0, survivorsRescued: 0, quizzesCorrect: 0 },
+    stats: { breachesSealed: 0, missionsFlown: 0, survivorsRescued: 0, quizzesCorrect: 0, boardersRepelled: 0 },
   };
   // Starter layout: Command Deck next to the ship, with four rooms in a row.
   const { col, row } = COMMAND_POS;
@@ -96,6 +98,8 @@ export function migrate(raw: unknown): StationState {
     if (s[k] === undefined || (s[k] === null && base[k] !== null)) (s as any)[k] = (base as any)[k];
   }
   for (const r of RESOURCE_ORDER) if (typeof s.resources[r] !== 'number') s.resources[r] = 0;
+  s.stats = { ...base.stats, ...s.stats };
+  if (s.boarders === undefined) s.boarders = null;
   s.v = SAVE_VERSION;
   return s;
 }

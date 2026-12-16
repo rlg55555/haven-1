@@ -72,6 +72,7 @@ export class StationScene extends Phaser.Scene {
   private shipAway!: Phaser.GameObjects.Text;
   private stars: { obj: Phaser.GameObjects.Arc; speed: number }[] = [];
   private buildType: RoomTypeId | null = null;
+  private boarderView: { box: Phaser.GameObjects.Container; bar: Phaser.GameObjects.Graphics; figs: Phaser.GameObjects.Container[]; key: string } | null = null;
 
   // touch handling
   private downAt: { x: number; y: number; scrollX: number; scrollY: number } | null = null;
@@ -173,6 +174,7 @@ export class StationScene extends Phaser.Scene {
     this.drawLinks(s);
     this.syncCrew(s);
     this.drawGhosts();
+    this.syncBoarders(s);
     // Ship: hidden while flying a mission
     const m = s.mission;
     this.ship.setVisible(!m);
@@ -251,6 +253,54 @@ export class StationScene extends Phaser.Scene {
       if (roomAt(s, r.col + 1, r.row)) g.fillRect(cellX(r.col) + ROOM_W - 2, cellY(r.row) + ROOM_H / 2 - 12, GAP + 4, 24);
       if (roomAt(s, r.col, r.row + 1)) g.fillRect(cellX(r.col) + ROOM_W / 2 - 12, cellY(r.row) + ROOM_H - 2, 24, GAP + 4);
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Boarders (pirates and aliens)
+  // -------------------------------------------------------------------------
+
+  private syncBoarders(s: StationState) {
+    const b = s.boarders;
+    const room = b ? s.rooms.find((r) => r.id === b.roomId) : undefined;
+    const key = b && room ? `${b.kind}/${b.count}/${room.id}` : '';
+    if (this.boarderView && this.boarderView.key !== key) {
+      this.boarderView.box.destroy();
+      this.boarderView = null;
+    }
+    if (!b || !room) return;
+    if (!this.boarderView) {
+      const figs: Phaser.GameObjects.Container[] = [];
+      const outline = this.add.graphics();
+      outline.lineStyle(4, 0xff2a2a, 1).strokeRoundedRect(-2, -2, ROOM_W + 4, ROOM_H + 4, 12);
+      this.tweens.add({ targets: outline, alpha: 0.2, duration: 400, yoyo: true, repeat: -1 });
+      const label = this.add.text(ROOM_W / 2, -26, b.kind === 'pirates' ? 'PIRATES' : 'ALIENS', {
+        fontFamily: 'system-ui, sans-serif', fontSize: '13px', fontStyle: 'bold', color: '#ff6b6b', stroke: '#000000', strokeThickness: 4,
+      }).setOrigin(0.5);
+      const bar = this.add.graphics();
+      for (let i = 0; i < b.count; i++) {
+        const g = this.add.graphics();
+        if (b.kind === 'pirates') {
+          g.fillStyle(0x3a1414, 1).fillRoundedRect(-6, -10, 5, 10, 2).fillRoundedRect(1, -10, 5, 10, 2);
+          g.fillStyle(0x9b1d1d, 1).fillRoundedRect(-8, -26, 16, 18, 4);
+          g.fillStyle(0x2b2b2b, 1).fillCircle(0, -33, 8);
+          g.fillStyle(0xff3030, 1).fillRect(-5, -35, 10, 3); // red visor slit
+        } else {
+          g.fillStyle(0x3fbf5a, 1).fillEllipse(0, -14, 26, 28);
+          g.fillStyle(0x2a8a3e, 1).fillTriangle(-12, -4, -18, 2, -8, 0).fillTriangle(12, -4, 18, 2, 8, 0);
+          g.fillStyle(0xffffff, 1).fillCircle(-5, -20, 4).fillCircle(5, -20, 4);
+          g.fillStyle(0x000000, 1).fillCircle(-5, -20, 2).fillCircle(5, -20, 2);
+        }
+        const fig = this.add.container(ROOM_W * (0.3 + 0.45 * (i / Math.max(1, b.count - 1))), ROOM_H - 30, [g]);
+        this.tweens.add({ targets: fig, y: ROOM_H - 36, duration: 260 + i * 40, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+        figs.push(fig);
+      }
+      const box = this.add.container(cellX(room.col), cellY(room.row), [outline, ...figs, bar, label]).setDepth(13);
+      this.boarderView = { box, bar, figs, key };
+    }
+    const p = Math.max(0, b.hp / b.maxHp);
+    this.boarderView.bar.clear();
+    this.boarderView.bar.fillStyle(0x000000, 0.7).fillRect(10, -16, ROOM_W - 20, 8);
+    this.boarderView.bar.fillStyle(0xff4d4d, 1).fillRect(10, -16, (ROOM_W - 20) * p, 8);
   }
 
   // -------------------------------------------------------------------------

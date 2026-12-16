@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { advance, applyAction, newStation, rates, roomAt, BREACH_HP } from './index';
+import { advance, applyAction, migrate, newStation, rates, roomAt, BREACH_HP } from './index';
 
 const T0 = 1_700_000_000_000;
 
@@ -100,5 +100,51 @@ describe('actions', () => {
     // Solar (1,2) connects Command (0,2) to everything else.
     const solar = roomAt(s, 1, 2)!;
     expect(applyAction(s, { type: 'demolish', roomId: solar.id }).ok).toBe(false);
+  });
+});
+
+describe('boarders and goals', () => {
+  it('crew in the room beat a boarding party and get loot', () => {
+    const s = newStation(T0, 11);
+    const solar = roomAt(s, 1, 2)!;
+    s.boarders = { kind: 'pirates', roomId: solar.id, hp: 40, maxHp: 40, count: 2, moveIn: 20 };
+    const scrap = s.resources.scrap;
+    const later = advance(s, T0 + 60_000);
+    expect(later.boarders).toBeNull();
+    expect(later.stats.boardersRepelled).toBe(1);
+    expect(later.resources.scrap).toBeGreaterThan(scrap);
+  });
+
+  it('undefended boarders steal and wander', () => {
+    const s = newStation(T0, 12);
+    for (const c of s.crew) c.roomId = s.rooms.find((r) => r.type === 'solar')!.id;
+    s.crew = s.crew.slice(0, 1); // only one crew, in solar
+    const water = roomAt(s, 1, 3)!;
+    s.boarders = { kind: 'pirates', roomId: water.id, hp: 999, maxHp: 999, count: 4, moveIn: 2 };
+    const before = s.resources.scrap;
+    advance(s, T0 + 3_000);
+    expect(s.resources.scrap).toBeLessThan(before);
+    expect(s.boarders!.roomId).not.toBe(water.id);
+  });
+
+  it('goals pay out and advance', () => {
+    const s = newStation(T0, 13);
+    const r = applyAction(s, { type: 'build', roomType: 'salvage', col: 3, row: 2 });
+    if (!r.ok) throw new Error(r.error);
+    const st = r.state;
+    const salvage = roomAt(st, 3, 2)!;
+    const a = applyAction(st, { type: 'assign', crewId: st.crew[0].id, roomId: salvage.id });
+    if (!a.ok) throw new Error(a.error);
+    const after = advance(a.state, T0 + 1_000);
+    expect(after.goal).toBe(1);
+  });
+
+  it('old saves without new fields still load', () => {
+    const s: any = JSON.parse(JSON.stringify(newStation(T0, 14)));
+    delete s.boarders; delete s.goal; delete s.stats.boardersRepelled;
+    const m = migrate(s);
+    expect(m.boarders).toBeNull();
+    expect(m.goal).toBe(0);
+    expect(m.stats.boardersRepelled).toBe(0);
   });
 });

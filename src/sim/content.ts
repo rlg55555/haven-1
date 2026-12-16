@@ -150,11 +150,17 @@ export const ROOM_TYPES: Record<RoomTypeId, RoomType> = {
     cost: 70, makes: 'data', rate: 0.1, skill: 'sci', power: 0.1,
     color: 0x5e3a8a, icon: '🔬', buildable: true, workers: 2,
   },
+  security: {
+    label: 'Security Post',
+    blurb: 'Guards with stun batons. They join every fight against boarders, anywhere on the station.',
+    cost: 60, makes: null, rate: 0, skill: 'pil', power: 0.05,
+    color: 0x8a1e2e, icon: '🛡', buildable: true, workers: 2,
+  },
 };
 
 /** Order rooms appear in the build menu. */
 export const BUILD_ORDER: RoomTypeId[] = [
-  'solar', 'lifesupport', 'water', 'hydro', 'salvage', 'storage', 'quarters', 'refinery', 'lab',
+  'solar', 'lifesupport', 'water', 'hydro', 'salvage', 'storage', 'quarters', 'refinery', 'security', 'lab',
 ];
 
 export const MAX_LEVEL = 3;
@@ -206,6 +212,33 @@ export const BREACH_LEAK = 0.3;
 export const repairRate = (eng: number) => 0.5 + eng * 0.1;
 /** Scrap to patch a hole instantly. */
 export const PATCH_COST = 15;
+
+// ---------------------------------------------------------------------------
+// Boarders (pirates and aliens)
+// ---------------------------------------------------------------------------
+
+/** No boarders until the station is this old (seconds). Aliens come later than pirates. */
+export const PIRATE_GRACE_SECONDS = 8 * 60;
+export const ALIEN_GRACE_SECONDS = 20 * 60;
+/** Chance per second of a boarding (about one every 10 minutes). */
+export const BOARDING_CHANCE = 1 / 600;
+/** Health of a boarding party: base + per-crew (bigger stations attract bigger raids). */
+export const BOARDER_HP = { pirates: { base: 40, perCrew: 6 }, aliens: { base: 70, perCrew: 8 } };
+/** Damage each boarder does per second to each crew member fighting them. */
+export const BOARDER_DAMAGE = { pirates: 0.3, aliens: 0.5 };
+/** What they steal per second from a room nobody is defending. */
+export const BOARDER_THEFT: Partial<Record<ResourceId, number>> = { scrap: 0.4, food: 0.3 };
+/** Seconds an undefended party stays in a room before moving on. */
+export const BOARDER_MOVE_SECONDS = 20;
+/** Damage a crew member does per second: 1 + (Engineering + Piloting) x 0.15. Guards in a Security Post add theirs from anywhere. */
+export const fightDamage = (eng: number, pil: number) => 1 + (eng + pil) * 0.15;
+/** Bonus multiplier for Security Post guards. */
+export const GUARD_BONUS = 1.5;
+/** Loot for beating them. */
+export const BOARDER_LOOT = {
+  pirates: { scrap: [30, 60] as [number, number], fuel: [5, 15] as [number, number] },
+  aliens: { scrap: [20, 40] as [number, number], data: [15, 30] as [number, number] },
+};
 
 /** Chance per second that an escape pod with a survivor docks (only if there is a free bed). */
 export const POD_CHANCE = 1 / 150;

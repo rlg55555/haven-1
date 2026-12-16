@@ -17,8 +17,12 @@ This is the **first playable prototype**. All art is simple shapes for now.
 - **Build**: pick a room, then tap a glowing **+** spot. Rooms cost scrap. Build a **Salvage Bay** early.
 - **Hull breaches**: a micrometeorite punches a hole every few minutes. Air leaks and the room stops.
   Crew in the room fix it (engineers fastest), or tap **Patch now** for scrap.
+- **Boarders**: every so often pirates (later, aliens too) break in. The room they're in stops working, and
+  if nobody fights them they steal scrap and food and move to the next room. Put crew in that room to fight;
+  engineers and pilots hit hardest. Guards in a **Security Post** join every fight. Beat them for loot.
+- **Goals**: the purple bar under the resources is your next goal. Finish it for a reward; there are 18 so far (`src/sim/goals.ts`).
 - **Ship**: spend fuel to fly a pilot to the Debris Field, an Ice Asteroid or a Derelict Freighter for loot, and maybe a survivor.
-- **Log**: events, unlocked **space facts** (Research Lab), and a **quiz** that pays scrap.
+- **Log**: events, unlocked **space facts** (Research Lab), and a **quiz** that pays scrap. (Fact pop-ups are switched off for now: `SHOW_FACT_POPUPS` in ui.ts.)
 - **Menu**: rename the station, co-op sharing, new game.
 - If oxygen, water or food hit zero, the crew get hurt. Nobody dies in this version: they get knocked out and recover.
 - The station keeps running while the app is closed (up to 8 hours of catch-up).

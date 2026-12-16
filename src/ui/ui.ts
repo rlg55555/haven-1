@@ -9,7 +9,7 @@
  * Buttons use data-act="..." attributes; onClick() at the bottom handles them.
  */
 import {
-  BUILD_ORDER, DATA_PER_FACT, MAX_LEVEL, MISSIONS, PATCH_COST, QUIZ_COOLDOWN_SECONDS, QUIZ_REWARD_SCRAP,
+  BUILD_ORDER, DATA_PER_FACT, GOALS, defendersIn, guards, MAX_LEVEL, MISSIONS, PATCH_COST, QUIZ_COOLDOWN_SECONDS, QUIZ_REWARD_SCRAP,
   RESOURCE_INFO, RESOURCE_ORDER, ROOM_TYPES, SKILL_INFO, beds, caps, crewInRoom, rates, roomById, slotsFor,
   upgradeCost, workerOutput,
 } from '../sim';
@@ -28,6 +28,8 @@ type Panel =
 const esc = (v: unknown) =>
   String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const fmt = (n: number) => (n >= 10 ? Math.floor(n).toString() : (Math.floor(n * 10) / 10).toString());
+/** Trivia pop-ups are switched off for now (Ryan: not helpful yet). Facts still collect in Log > Space facts. */
+const SHOW_FACT_POPUPS = false;
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 export class GameUI {
@@ -44,6 +46,7 @@ export class GameUI {
     $('sheet-close').addEventListener('click', () => this.close());
     $('build-cancel').addEventListener('click', () => this.setBuild(null));
     $('station-name').addEventListener('click', () => this.open({ kind: 'menu' }));
+    $('goal').addEventListener('click', () => this.toast('Finish the goal to get the reward. A new goal appears right after.'));
     store.onChange(() => this.refresh());
     store.onToast((m) => this.toast(m));
     store.onLog((e) => this.announce(e));
@@ -172,6 +175,9 @@ export class GameUI {
       return `<div class="res ${low ? 'low' : ''}" style="--c:#${info.color.toString(16).padStart(6, '0')}" title="${info.label}">
         ${info.icon} <b>${fmt(v)}</b>${rateTxt}<div class="bar" style="width:${pct}%"></div></div>`;
     }).join('');
+    const g = GOALS[s.goal];
+    const reward = g ? Object.entries(g.reward).map(([r, a]) => `+${a} ${RESOURCE_INFO[r as keyof typeof RESOURCE_INFO].icon}`).join(' ') : '';
+    $('goal').innerHTML = g ? `🎯 <b>Goal ${s.goal + 1}:</b> ${esc(g.text)} <span class="muted">(${reward})</span>` : '🎯 All goals done! More are coming in a future build.';
     // Red outline on the Crew button if anyone is hurt; on Ship when it's back
     const hurt = s.crew.some((cm) => cm.health < 50);
     document.querySelector('#dock [data-panel=crew]')?.classList.toggle('alert', hurt);
@@ -231,6 +237,16 @@ export class GameUI {
         <div class="meter"><i style="width:${p}%;background:var(--good)"></i></div>
         <div class="muted">${workers.length ? `Crew are fixing it (${p}%). Engineers fix fastest.` : slots ? 'Put crew in this room to fix it, or patch it now.' : 'Nobody works here, so patch it with scrap.'}</div>
         <p><button class="btn primary" data-act="patch" data-room="${room.id}">Patch now (${PATCH_COST} 🔩)</button></p></div>`;
+    }
+    if (s.boarders?.roomId === room.id) {
+      const b = s.boarders;
+      const p = Math.round((b.hp / b.maxHp) * 100);
+      const fighters = defendersIn(s, room.id).length;
+      const g = guards(s).length;
+      html += `<div class="box warn"><b>⚔ ${b.count} ${b.kind} in here!</b> This room has stopped working${fighters + g ? '' : ' and they are stealing supplies'}.
+        <div class="meter"><i style="width:${p}%;background:var(--bad)"></i></div>
+        <div class="muted">${fighters ? `${fighters} crew fighting here.` : 'Nobody is fighting here!'} ${g ? `${g} Security guards are helping.` : ''}
+        Add crew to this room (or drag them in) to fight. Engineers and pilots hit hardest. Hurt crew recover once the fight ends.</div></div>`;
     }
     html += `<p class="muted">${esc(d.blurb)}</p>`;
     if (d.makes) {
@@ -386,7 +402,7 @@ export class GameUI {
 
   // ------------------------------------------------------------------ pop-ups
 
-  toast(msg: string, kind: '' | 'good' | 'breach' = '') {
+  toast(msg: string, kind: '' | 'good' | 'breach' | 'goal-done' = '') {
     const el = document.createElement('div');
     el.className = `toast ${kind}`;
     el.textContent = msg;
@@ -398,8 +414,11 @@ export class GameUI {
   /** A new log entry: show it, and sometimes a related space fact. */
   private announce(e: LogEntry) {
     if (e.tag === 'start') return;
-    this.toast(e.text, e.tag === 'breach' ? 'breach' : e.tag === 'pod' || e.tag === 'mission' || e.tag === 'sealed' ? 'good' : '');
-    if (e.tag === 'breach' && navigator.vibrate) try { navigator.vibrate([120, 60, 120]); } catch { /* not allowed */ }
+    const bad = e.tag === 'breach' || e.tag === 'boarding' || e.tag === 'boarding-move';
+    const good = ['pod', 'mission', 'sealed', 'repelled'].includes(e.tag);
+    this.toast(e.text, bad ? 'breach' : good ? 'good' : e.tag === 'goal' ? 'goal-done' : '');
+    if ((e.tag === 'breach' || e.tag === 'boarding') && navigator.vibrate) try { navigator.vibrate([120, 60, 120]); } catch { /* not allowed */ }
+    if (!SHOW_FACT_POPUPS) return;
     if (e.tag === 'fact') {
       const f = LAB_FACTS[this.store.state.factsUnlocked - 1];
       if (f) this.showFact(f.text, 'New Station Log entry');

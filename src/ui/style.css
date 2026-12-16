@@ -106,3 +106,8 @@ select, input[type=text] { font: inherit; font-size: 16px; background: var(--bg)
 #loading { position: fixed; inset: 0; display: grid; place-items: center; font-family: var(--head); font-size: 22px; background: var(--bg); z-index: 20; }
 [hidden] { display: none !important; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+
+/* ---------- station goal chip ---------- */
+.goal { display: block; width: 100%; margin-top: 4px; text-align: left; background: #0f1628d9; border: 1px solid #c792ea; border-radius: 8px; padding: 4px 8px; font-size: 13px; color: var(--ink); }
+.goal b { color: #c792ea; }
+.toast.goal-done { border-color: #c792ea; background: #1c1433f2; }

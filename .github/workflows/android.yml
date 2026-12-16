@@ -53,7 +53,7 @@ jobs:
           chmod +x gradlew
           # Maven Central sometimes says "Too Many Requests" to GitHub's computers. Wait and try again (3 tries).
           for attempt in 1 2 3; do
-            ./gradlew assembleRelease --no-daemon && exit 0
+            ./gradlew assembleRelease --no-daemon --init-script ../.github/gradle/mirror.init.gradle && exit 0
             echo "Build attempt $attempt failed, retrying in $((attempt * 60)) seconds..."
             sleep $((attempt * 60))
           done

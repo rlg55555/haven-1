@@ -1,0 +1,18 @@
+// Points Gradle at Google's copy of Maven Central, because Maven Central often answers
+// GitHub's build computers with "429 Too Many Requests". Only used by the GitHub build.
+def MIRROR = 'https://maven-central.storage-download.googleapis.com/maven2/'
+def redirect = { RepositoryHandler repos ->
+  repos.all { r ->
+    if (r instanceof MavenArtifactRepository && r.url.toString().contains('repo.maven.apache.org')) {
+      r.url = MIRROR
+    }
+  }
+}
+settingsEvaluated { settings ->
+  redirect(settings.pluginManagement.repositories)
+  redirect(settings.dependencyResolutionManagement.repositories)
+}
+allprojects {
+  redirect(buildscript.repositories)
+  redirect(repositories)
+}

@@ -5,6 +5,8 @@ name: Build Android APK
 on:
   push:
     branches: [main]
+    # Changes that don't touch the game itself don't need a new phone update.
+    paths-ignore: ['docs/**', '**/*.md']
   workflow_dispatch: # adds a "Run workflow" button on the Actions tab
 
 permissions:

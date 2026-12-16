@@ -55,8 +55,7 @@ public class UpdaterPlugin extends Plugin {
         if (url == null) { call.reject("No url"); return; }
         getBridge().execute(() -> {
             try {
-                HttpURLConnection c = open(url);
-                c.setRequestProperty("Accept", "application/vnd.github+json");
+                HttpURLConnection c = open(url, "application/vnd.github+json");
                 int status = c.getResponseCode();
                 InputStream in = status < 400 ? c.getInputStream() : c.getErrorStream();
                 ByteArrayOutputStream buf = new ByteArrayOutputStream();
@@ -92,7 +91,7 @@ public class UpdaterPlugin extends Plugin {
                 File dir = new File(getContext().getCacheDir(), "updates");
                 dir.mkdirs();
                 File apk = new File(dir, "haven-1-update.apk");
-                HttpURLConnection c = open(url);
+                HttpURLConnection c = open(url, null);
                 int status = c.getResponseCode();
                 if (status >= 400) throw new Exception("download failed (" + status + ")");
                 long total = c.getContentLengthLong();
@@ -143,8 +142,11 @@ public class UpdaterPlugin extends Plugin {
         return Build.VERSION.SDK_INT < 26 || getContext().getPackageManager().canRequestPackageInstalls();
     }
 
-    /** Opens a connection, following GitHub's redirects to its download servers. */
-    private static HttpURLConnection open(String url) throws Exception {
+    /**
+     * Opens a connection, following GitHub's redirects to its download servers.
+     * All headers must be set here, BEFORE getResponseCode() connects (setting them later crashes).
+     */
+    private static HttpURLConnection open(String url, String accept) throws Exception {
         String current = url;
         for (int hops = 0; hops < 6; hops++) {
             HttpURLConnection c = (HttpURLConnection) new URL(current).openConnection();
@@ -152,6 +154,7 @@ public class UpdaterPlugin extends Plugin {
             c.setConnectTimeout(15000);
             c.setReadTimeout(30000);
             c.setRequestProperty("User-Agent", "Haven-1-game");
+            if (accept != null) c.setRequestProperty("Accept", accept);
             int s = c.getResponseCode();
             if (s == 301 || s == 302 || s == 303 || s == 307 || s == 308) {
                 current = new URL(new URL(current), c.getHeaderField("Location")).toString();

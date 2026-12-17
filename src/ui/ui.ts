@@ -45,6 +45,7 @@ export class GameUI {
   private shipCrew: number[] = [];
   private menuMsg = '';
   private lastFactAt = 0;
+  private lastUpdateCheck = 0;
   /** "Report a problem" (Menu). */
   readonly reporter: Reporter;
 
@@ -106,6 +107,11 @@ export class GameUI {
       : this.pendingBuild ? `building a ${ROOM_TYPES[this.pendingBuild].label}` : 'station view (nothing open)';
     // Light up the Menu button straight away; the picture takes about half a second.
     document.querySelector('#dock button[data-panel="menu"]')?.classList.add('active');
+    // Look for a newer build every time the Menu opens (quietly, at most once a minute).
+    if (this.updater.native && this.updater.phase !== 'checking' && Date.now() - this.lastUpdateCheck > 60_000) {
+      this.lastUpdateCheck = Date.now();
+      this.updater.check(false);
+    }
     this.reporter.capture(what).finally(() => {
       if (this.pendingBuild) this.setBuild(null);
       this.open({ kind: 'menu' });
@@ -458,7 +464,7 @@ export class GameUI {
     switch (u.phase) {
       case 'idle': body = `<button class="btn" data-act="upd-check">Check for updates</button>`; break;
       case 'checking': body = `<p class="muted">Checking GitHub…</p>`; break;
-      case 'current': body = `<p class="muted">You're up to date.</p><button class="btn small" data-act="upd-check">Check again</button>`; break;
+      case 'current': body = `<p class="muted">You're up to date.</p>`; break;
       case 'available':
         body = `<p><b>Build ${u.latest!.number} is ready</b> (${mb(u.latest!.apkBytes)}).</p>
           ${u.latest!.notes ? `<p class="muted">What's new: ${esc(u.latest!.notes)}</p>` : ''}
@@ -468,9 +474,11 @@ export class GameUI {
       case 'browser': body = `<p>Your browser is downloading build ${u.latest!.number}.</p>
           <p class="muted">When it's done, tap <b>Open</b> (or the download notification), then <b>Update</b>. Your station is kept.</p>
           <button class="btn small" data-act="upd-install">Download again</button>`; break;
-      case 'error': body = `<p style="color:var(--bad)">${esc(u.error)}</p><button class="btn small" data-act="upd-check">Try again</button>`; break;
+      case 'error': body = `<p style="color:var(--bad)">${esc(u.error)}</p>`; break;
     }
-    return `<h3>Game updates</h3><div class="box"><div class="muted">This phone has build ${u.currentBuild || '?'}.</div>${body}</div>`;
+    // Ryan: there must ALWAYS be a way to check again, whatever happened before (e.g. a blocked install).
+    const again = u.phase === 'checking' || u.phase === 'idle' ? '' : `<button class="btn small" data-act="upd-check">Check for updates</button>`;
+    return `<h3>Game updates</h3><div class="box"><div class="muted">This phone has build ${u.currentBuild || '?'}.</div>${body}${again}</div>`;
   }
 
   // ------------------------------------------------------------------ pop-ups

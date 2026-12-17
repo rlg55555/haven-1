@@ -55,9 +55,10 @@ repository's **Releases** page as `Haven-1-build-N.apk`.
 4. New builds install over the old one, and the station is kept.
 
 ### Updating from inside the game
-From build 2 on: **Menu > Game updates > Update now** downloads the newest build and opens Android's
-installer (tap **Update**). The Menu button turns red when an update is waiting. The first time, Android
-asks you to allow Haven-1 to install apps: switch it on, go back, and tap Update again.
+**Menu > Game updates > Download update** opens the newest build in the phone's browser; when it finishes,
+tap **Open**, then **Update**. The Menu button turns red when an update is waiting. (From build 14 the game no longer
+installs updates itself: Google Play Protect marks sideloaded apps with the "install apps" permission
+(REQUEST_INSTALL_PACKAGES) as harmful. Don't add that permission back.)
 The game reads the newest Release of the repository named in `src/updates/updater.ts` (`UPDATE_REPO`), which must be public.
 
 ## Co-op

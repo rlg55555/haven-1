@@ -462,12 +462,12 @@ export class GameUI {
       case 'available':
         body = `<p><b>Build ${u.latest!.number} is ready</b> (${mb(u.latest!.apkBytes)}).</p>
           ${u.latest!.notes ? `<p class="muted">What's new: ${esc(u.latest!.notes)}</p>` : ''}
-          ${u.canInstall ? '' : `<p class="muted">First time only: Android will ask you to allow Haven-1 to install updates. Switch it on, come back, and tap Update again.</p>`}
-          <button class="btn primary" data-act="upd-install">Update now</button>`;
+          <button class="btn primary" data-act="upd-install">Download update</button>
+          <p class="muted">Your browser downloads it. Then tap <b>Open</b> and <b>Update</b>. Your station is kept.</p>`;
         break;
-      case 'downloading': body = `<p>Downloading… ${u.progress >= 0 ? `${u.progress}%` : ''}</p><div class="meter"><i style="width:${Math.max(0, u.progress)}%"></i></div>`; break;
-      case 'installing': body = `<p class="muted">Android's installer should be open. Tap <b>Update</b> there. Your station is kept.</p>
-          <button class="btn small" data-act="upd-reopen">Open installer again</button>`; break;
+      case 'browser': body = `<p>Your browser is downloading build ${u.latest!.number}.</p>
+          <p class="muted">When it's done, tap <b>Open</b> (or the download notification), then <b>Update</b>. Your station is kept.</p>
+          <button class="btn small" data-act="upd-install">Download again</button>`; break;
       case 'error': body = `<p style="color:var(--bad)">${esc(u.error)}</p><button class="btn small" data-act="upd-check">Try again</button>`; break;
     }
     return `<h3>Game updates</h3><div class="box"><div class="muted">This phone has build ${u.currentBuild || '?'}.</div>${body}</div>`;
@@ -609,7 +609,6 @@ export class GameUI {
       case 'coop-leave': st.leaveCoop(); this.renderPanel(false); break;
       case 'upd-check': this.updater.check(); break;
       case 'upd-install': this.updater.install(); break;
-      case 'upd-reopen': this.updater.reopenInstaller(); break;
     }
   }
 

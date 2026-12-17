@@ -6,7 +6,6 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.net.Uri;
 import android.os.Build;
-import android.provider.Settings;
 import android.util.Base64;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.JSObject;
@@ -28,11 +27,11 @@ import java.util.Date;
 import java.util.Locale;
 
 /**
- * In-app updates (the game's "Update now" button).
+ * Game updates and problem reports.
  *
- * The game (src/ui/updates.ts) asks GitHub for the newest build, then calls
- * downloadAndInstall(). This downloads the APK into the app's cache and opens
- * Android's own "Do you want to update this app?" screen. Nothing installs silently.
+ * The game (src/updates/updater.ts) asks GitHub for the newest build, then calls
+ * openInBrowser() so the phone's browser downloads it. The game never installs apps
+ * itself and has no "install apps" permission (Play Protect flags apps that do).
  */
 @CapacitorPlugin(name = "Updater")
 public class UpdaterPlugin extends Plugin {
@@ -50,7 +49,6 @@ public class UpdaterPlugin extends Plugin {
         } catch (Exception e) {
             out.put("build", 0);
         }
-        out.put("canInstall", canInstall());
         call.resolve(out);
     }
 
@@ -78,60 +76,18 @@ public class UpdaterPlugin extends Plugin {
         });
     }
 
-    /** Opens the "Install unknown apps" switch for this game (Android asks once). */
+    /**
+     * Opens the new build's download link in the phone's browser. The browser downloads it and
+     * Android's installer takes it from there. (The game itself no longer installs anything:
+     * Google Play Protect blocks apps that have the "install other apps" permission.)
+     */
     @PluginMethod
-    public void openInstallSettings(PluginCall call) {
-        Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getContext().getPackageName()));
+    public void openInBrowser(PluginCall call) {
+        String url = call.getString("url");
+        if (url == null || !url.startsWith("https://")) { call.reject("Bad link"); return; }
+        Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         getContext().startActivity(i);
-        call.resolve();
-    }
-
-    /** Downloads the APK (reporting "progress" events), then opens Android's installer. */
-    @PluginMethod
-    public void downloadAndInstall(PluginCall call) {
-        String url = call.getString("url");
-        if (url == null) { call.reject("No url"); return; }
-        getBridge().execute(() -> {
-            try {
-                File dir = new File(getContext().getCacheDir(), "updates");
-                dir.mkdirs();
-                File apk = new File(dir, "haven-1-update.apk");
-                HttpURLConnection c = open(url, null);
-                int status = c.getResponseCode();
-                if (status >= 400) throw new Exception("download failed (" + status + ")");
-                long total = c.getContentLengthLong();
-                try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(apk)) {
-                    byte[] b = new byte[64 * 1024];
-                    long done = 0;
-                    int n, lastPct = -1;
-                    while ((n = in.read(b)) > 0) {
-                        out.write(b, 0, n);
-                        done += n;
-                        int pct = total > 0 ? (int) (done * 100 / total) : -1;
-                        if (pct != lastPct) {
-                            lastPct = pct;
-                            JSObject ev = new JSObject();
-                            ev.put("pct", pct);
-                            ev.put("bytes", done);
-                            notifyListeners("progress", ev);
-                        }
-                    }
-                }
-                launchInstaller(apk);
-                call.resolve();
-            } catch (Exception e) {
-                call.reject("Update failed: " + e.getMessage());
-            }
-        });
-    }
-
-    /** Opens the installer again for an already-downloaded update. */
-    @PluginMethod
-    public void reopenInstaller(PluginCall call) {
-        File apk = new File(new File(getContext().getCacheDir(), "updates"), "haven-1-update.apk");
-        if (!apk.exists()) { call.reject("No downloaded update"); return; }
-        launchInstaller(apk);
         call.resolve();
     }
 
@@ -179,19 +135,6 @@ public class UpdaterPlugin extends Plugin {
         } catch (Exception e) {
             call.reject("Could not share: " + e.getMessage());
         }
-    }
-
-    private void launchInstaller(File apk) {
-        Context ctx = getContext();
-        Uri uri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".updates", apk);
-        Intent i = new Intent(Intent.ACTION_VIEW);
-        i.setDataAndType(uri, "application/vnd.android.package-archive");
-        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-        ctx.startActivity(i);
-    }
-
-    private boolean canInstall() {
-        return Build.VERSION.SDK_INT < 26 || getContext().getPackageManager().canRequestPackageInstalls();
     }
 
     /**

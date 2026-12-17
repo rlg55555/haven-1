@@ -1,11 +1,13 @@
 package com.rlg55555.haven1;
 
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
+import android.util.Base64;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -20,6 +22,10 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.Locale;
 
 /**
  * In-app updates (the game's "Update now" button).
@@ -127,6 +133,52 @@ public class UpdaterPlugin extends Plugin {
         if (!apk.exists()) { call.reject("No downloaded update"); return; }
         launchInstaller(apk);
         call.resolve();
+    }
+
+    /**
+     * "Report a problem": saves the picture (base64 JPEG) and the details text in the app's
+     * cache/reports folder, then opens Android's share menu so you can pick the Claude app.
+     */
+    @PluginMethod
+    public void shareReport(PluginCall call) {
+        String image = call.getString("image", "");
+        String details = call.getString("details", "");
+        String text = call.getString("text", "");
+        try {
+            Context ctx = getContext();
+            File dir = new File(ctx.getCacheDir(), "reports");
+            dir.mkdirs();
+            File[] old = dir.listFiles();
+            if (old != null) for (File f : old) f.delete(); // keep only the newest report
+            String stamp = new SimpleDateFormat("yyyy-MM-dd-HHmm", Locale.US).format(new Date());
+            String auth = ctx.getPackageName() + ".updates";
+            ArrayList<Uri> uris = new ArrayList<>();
+            if (image != null && !image.isEmpty()) {
+                File jpg = new File(dir, "haven-1-report-" + stamp + ".jpg");
+                try (OutputStream o = new FileOutputStream(jpg)) { o.write(Base64.decode(image, Base64.DEFAULT)); }
+                uris.add(FileProvider.getUriForFile(ctx, auth, jpg));
+            }
+            File txt = new File(dir, "haven-1-report-" + stamp + ".txt");
+            try (OutputStream o = new FileOutputStream(txt)) { o.write(details.getBytes(StandardCharsets.UTF_8)); }
+            uris.add(FileProvider.getUriForFile(ctx, auth, txt));
+
+            Intent send = new Intent(Intent.ACTION_SEND_MULTIPLE);
+            send.setType("*/*"); // a picture and a text file
+            send.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+            send.putExtra(Intent.EXTRA_TEXT, text);
+            send.putExtra(Intent.EXTRA_SUBJECT, "Haven-1 problem report");
+            ClipData clip = ClipData.newUri(ctx.getContentResolver(), "Haven-1 report", uris.get(0));
+            for (int i = 1; i < uris.size(); i++) clip.addItem(new ClipData.Item(uris.get(i)));
+            send.setClipData(clip);
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent chooser = Intent.createChooser(send, "Send the report to…");
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (getActivity() != null) getActivity().startActivity(chooser);
+            else { chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); ctx.startActivity(chooser); }
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("Could not share: " + e.getMessage());
+        }
     }
 
     private void launchInstaller(File apk) {

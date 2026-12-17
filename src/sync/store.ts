@@ -131,6 +131,20 @@ export class StationStore {
     return true;
   }
 
+  /**
+   * Testing only: loads the save data from a problem report (see src/ui/reporter.ts),
+   * with the clock set to "now" so nothing is skipped ahead.
+   */
+  replay(saveJson: string): void {
+    this.leaveCoop();
+    const s = migrate(JSON.parse(saveJson));
+    s.lastTick = Date.now();
+    this.state = s;
+    this.seenLog = new Set(this.state.log.map(logKey));
+    this.saveLocal(Date.now());
+    this.emit();
+  }
+
   /** Throws away this phone's solo station and starts over. */
   newSoloGame(): void {
     this.leaveCoop();

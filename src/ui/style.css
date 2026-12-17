@@ -121,3 +121,17 @@ select, input[type=text] { font: inherit; font-size: 16px; background: var(--bg)
 #recenter { position: fixed; right: 10px; bottom: calc(76px + var(--safe-bottom)); z-index: 5; width: 44px; height: 44px; border-radius: 50%;
   background: #0b1424dd; border: 1px solid var(--line); color: var(--ink); font-size: 24px; line-height: 1; }
 #recenter:active { background: #13465f; }
+
+/* ---------- Report a problem ---------- */
+.report-btn { width: 100%; margin: 4px 0 12px; border-color: #ff6b6b; }
+#reporter { position: fixed; inset: 0; z-index: 20; background: #05070ff2; overflow-y: auto; touch-action: pan-y;
+  padding: calc(10px + var(--safe-top)) 12px calc(16px + var(--safe-bottom)); display: flex; flex-direction: column; gap: 8px; }
+#reporter .rep-head { display: flex; align-items: center; justify-content: space-between; font-size: 18px; }
+#reporter .rep-x { background: none; border: 0; color: var(--ink); font-size: 22px; padding: 4px 8px; }
+#reporter .rep-tip, #reporter .rep-note { margin: 0; text-align: center; }
+#reporter .rep-pic { display: flex; justify-content: center; }
+#reporter canvas { max-width: 100%; max-height: 52vh; max-height: 52dvh; border: 1px solid var(--line); border-radius: 8px; touch-action: none; background: #000; }
+#reporter .rep-tools { display: flex; gap: 8px; justify-content: center; }
+#reporter textarea { width: 100%; box-sizing: border-box; background: #0b1424; color: var(--ink); border: 1px solid var(--line); border-radius: 8px;
+  padding: 10px; font: inherit; font-size: 16px; resize: vertical; touch-action: auto; }
+#reporter .rep-send { font-size: 17px; padding: 12px; }

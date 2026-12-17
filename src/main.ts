@@ -11,6 +11,7 @@ import Phaser from 'phaser';
 import { StationScene } from './game/StationScene';
 import { StationStore } from './sync/store';
 import { GameUI } from './ui/ui';
+import { SAVE_MARKER } from './ui/reporter';
 import { Updater } from './updates/updater';
 
 const store = new StationStore();
@@ -55,7 +56,18 @@ window.addEventListener('resize', () => {
 });
 
 // Handy for debugging in the browser console: haven.store.state
-(window as any).haven = { store, game };
+(window as any).haven = {
+  store,
+  game,
+  /** Testing: haven.replay(text of a problem report's details file) loads that station and camera. */
+  replay(details: string) {
+    const i = details.indexOf(SAVE_MARKER);
+    store.replay(i >= 0 ? details.slice(i + SAVE_MARKER.length) : details);
+    const m = /Camera: zoom ([\d.]+), scroll (-?\d+),(-?\d+)/.exec(details);
+    const cam = (game.scene.getScene('station') as StationScene).cameras.main;
+    if (m) { cam.setZoom(Number(m[1])); cam.setScroll(Number(m[2]), Number(m[3])); }
+  },
+};
 
 // Save when the app goes to the background.
 document.addEventListener('visibilitychange', () => store.tick(Date.now()));

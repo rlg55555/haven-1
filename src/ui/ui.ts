@@ -19,6 +19,7 @@ import { LAB_FACTS, factFor, randomQuestion, type QuizQuestion } from '../conten
 import type { StationScene } from '../game/StationScene';
 import type { Updater } from '../updates/updater';
 import { isMuted, play, setMuted, unlockAudio } from './sfx';
+import { Reporter } from './reporter';
 
 type Panel =
   | { kind: 'build' } | { kind: 'crew' } | { kind: 'ship' } | { kind: 'menu' }
@@ -44,12 +45,15 @@ export class GameUI {
   private shipCrew: number[] = [];
   private menuMsg = '';
   private lastFactAt = 0;
+  /** "Report a problem" (Menu). */
+  readonly reporter: Reporter;
 
   constructor(private store: StationStore, private scene: StationScene, private updater: Updater) {
+    this.reporter = new Reporter(store, scene.game, () => scene.cameras.main, (m) => this.toast(m, 'good'));
     document.body.addEventListener('click', (e) => this.onClick(e));
     $('sheet-close').addEventListener('click', () => this.close());
     $('build-cancel').addEventListener('click', () => this.setBuild(null));
-    $('station-name').addEventListener('click', () => this.open({ kind: 'menu' }));
+    $('station-name').addEventListener('click', () => this.openMenu());
     $('pod-alert').addEventListener('click', () => this.open({ kind: 'pods' }));
     $('recenter').addEventListener('click', () => { this.scene.resetGestures(); this.scene.fitCamera(); });
     $('goal').addEventListener('click', () => this.toast('Finish the goal to get the reward. A new goal appears right after.'));
@@ -91,6 +95,22 @@ export class GameUI {
   }
 
   // ------------------------------------------------------------------ panels
+
+  /** Opens the Menu, first grabbing a picture of the screen for "Report a problem". */
+  private openMenu() {
+    if (this.panel?.kind === 'menu') return;
+    const what = this.panel
+      ? this.panel.kind === 'room'
+        ? `Room panel: ${ROOM_TYPES[this.store.state.rooms.find((r) => r.id === (this.panel as { roomId: number }).roomId)?.type ?? 'command'].label}`
+        : `${this.panel.kind} panel`
+      : this.pendingBuild ? `building a ${ROOM_TYPES[this.pendingBuild].label}` : 'station view (nothing open)';
+    // Light up the Menu button straight away; the picture takes about half a second.
+    document.querySelector('#dock button[data-panel="menu"]')?.classList.add('active');
+    this.reporter.capture(what).finally(() => {
+      if (this.pendingBuild) this.setBuild(null);
+      this.open({ kind: 'menu' });
+    });
+  }
 
   private open(p: Panel) {
     this.panel = p;
@@ -416,7 +436,7 @@ export class GameUI {
         <div class="muted" style="margin-top:6px">Joining replaces the station on this phone with the shared one.</div>
         ${this.menuMsg ? `<p>${esc(this.menuMsg)}</p>` : ''}</div>`;
     }
-    return this.updatePanel() + `<h3>Station name</h3>
+    return `<button class="btn report-btn" data-act="report">🐞 Report a problem</button>` + this.updatePanel() + `<h3>Station name</h3>
       <div style="display:flex;gap:8px;margin:6px 0 12px"><input id="rename" type="text" maxlength="24" value="${esc(s.name)}" />
       <button class="btn" data-act="rename">Save</button></div>
       <h3>Co-op</h3>${coop}
@@ -508,8 +528,9 @@ export class GameUI {
     const dockBtn = target.closest<HTMLButtonElement>('#dock button');
     if (dockBtn) {
       const kind = dockBtn.dataset.panel as Panel['kind'];
-      if (this.pendingBuild) this.setBuild(null);
       if (this.panel?.kind === kind) return this.close();
+      if (kind === 'menu') return this.openMenu();
+      if (this.pendingBuild) this.setBuild(null);
       this.open(kind === 'log' ? { kind: 'log', tab: 'events' } : ({ kind } as Panel));
       return;
     }
@@ -519,6 +540,7 @@ export class GameUI {
     const st = this.store;
     switch (d.act) {
       case 'build': this.setBuild(d.type as RoomTypeId); break;
+      case 'report': this.close(); this.reporter.open(); break;
       case 'assign':
         st.dispatch({ type: 'assign', crewId: Number(d.crew), roomId: d.room === 'rest' ? null : Number(d.room) });
         break;

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Where in-app updates are downloaded (the app's cache/updates folder). -->
+<!-- Files this app hands to other apps: in-app updates (cache/updates) and problem reports (cache/reports). -->
 <paths>
     <cache-path name="updates" path="updates/" />
+    <!-- "Report a problem" pictures and details shared to other apps -->
+    <cache-path name="reports" path="reports/" />
 </paths>

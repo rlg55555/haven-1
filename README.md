@@ -30,6 +30,10 @@ This is the **first playable prototype**. All art is simple shapes for now.
   the cargo. A good pilot (PIL) lowers the danger.
 - **Rooms**: tap a room to upgrade it (up to level 3: faster output and an extra crew slot each level). Two rooms of the same
   kind side by side link up for +20% each. Crew slowly get better at the skill their room uses.
+- **Report a problem** (top of the Menu): shows a picture of the screen from just before the Menu opened. Circle the problem with a
+  finger, say what went wrong, tap **Send report** and pick the Claude app. The details file holds the build, camera and save data;
+  to test a fix on that exact station, open the browser version and run `haven.replay(<details file text>)` in the console
+  (code: `src/ui/reporter.ts`, Android side `shareReport` in `UpdaterPlugin.java`).
 - **Sound**: made in code (`src/ui/sfx.ts`); Menu has an on/off switch.
 - **Log**: events, unlocked **space facts** (Research Lab), and a **quiz** that pays scrap. (Fact pop-ups are switched off for now: `SHOW_FACT_POPUPS` in ui.ts.)
 - **Menu**: rename the station, co-op sharing, new game.

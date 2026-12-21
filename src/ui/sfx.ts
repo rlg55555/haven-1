@@ -55,7 +55,9 @@ function noise(start: number, dur: number, vol = 0.12, fromHz = 3000, toHz = 300
   src.start(t0);
 }
 
-export type Sfx = 'tap' | 'build' | 'alarm' | 'good' | 'goal' | 'launch' | 'error' | 'fight';
+export type Sfx =
+  | 'tap' | 'build' | 'alarm' | 'good' | 'goal' | 'launch' | 'error' | 'fight'
+  | 'collect' | 'levelup' | 'craft' | 'equip' | 'overdrive';
 
 export function play(name: Sfx) {
   if (muted || !ctx) return;
@@ -68,5 +70,26 @@ export function play(name: Sfx) {
     case 'launch': noise(0, 1.2, 0.18, 400, 2500); tone(110, 0, 1.0, 'sawtooth', 0.05, 220); break;
     case 'error': tone(196, 0, 0.12, 'square', 0.06); tone(147, 0.1, 0.18, 'square', 0.06); break;
     case 'fight': noise(0, 0.12, 0.1, 4000, 800); tone(1400, 0, 0.08, 'square', 0.04, 500); break;
+    case 'collect':
+      // Crisp, sparkling double chime for harvesting a glowing room!
+      tone(660, 0, 0.09, 'sine', 0.12, 880);
+      tone(988, 0.07, 0.14, 'triangle', 0.13, 1318);
+      break;
+    case 'levelup':
+      // Joyful ascending fanfare when tapping a glowing crew member!
+      [523, 659, 784, 1047, 1318].forEach((f, i) => tone(f, i * 0.07, 0.22, 'triangle', 0.14));
+      break;
+    case 'craft':
+      tone(440, 0, 0.1, 'triangle', 0.1);
+      tone(659, 0.09, 0.12, 'triangle', 0.11);
+      tone(880, 0.18, 0.24, 'sine', 0.14);
+      break;
+    case 'equip':
+      tone(480, 0, 0.06, 'triangle', 0.09, 720);
+      break;
+    case 'overdrive':
+      tone(330, 0, 0.15, 'sawtooth', 0.06, 880);
+      tone(660, 0.14, 0.2, 'triangle', 0.12, 1175);
+      break;
   }
 }

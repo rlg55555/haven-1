@@ -18,6 +18,11 @@ export type ResourceId = 'power' | 'oxygen' | 'water' | 'food' | 'scrap' | 'fuel
 
 export type Resources = Record<ResourceId, number>;
 
+/** Rare salvage parts used in the Workshop to build tools, weapons, and suits. */
+export type PartId = 'chips' | 'cells' | 'alloys';
+
+export type Parts = Record<PartId, number>;
+
 /** Crew skills. Each is 1..10. A room "likes" one skill (see content.ts). */
 export type SkillId = 'eng' | 'sci' | 'pil';
 
@@ -33,7 +38,52 @@ export type RoomTypeId =
   | 'quarters'
   | 'storage'
   | 'lab'
-  | 'security';
+  | 'security'
+  | 'workshop';
+
+/** Equipment slots every crew member has. */
+export type GearSlot = 'tool' | 'weapon' | 'suit';
+
+/** Rarity tiers for tools, weapons, and suits. */
+export type GearRarity = 'common' | 'uncommon' | 'rare' | 'epic';
+
+/** One crafted or salvaged item (either in the Locker or equipped by a crew member). */
+export interface GearItem {
+  id: number;
+  /** Matches a key in GEAR_CATALOG (content.ts). */
+  kind: string;
+}
+
+/** Visual traits that give every crew member a distinct face and style. */
+export interface CrewLook {
+  /** Skin tone index. */
+  skin: number;
+  /** Hair style index (0..6). */
+  hair: number;
+  /** Hair colour index. */
+  hairColor: number;
+  /** Eye / expression style index (0..3). */
+  face: number;
+  /** Accessory: 0=none, 1=goggles, 2=glasses, 3=headset, 4=bandana, 5=visor. */
+  acc: number;
+}
+
+/** Equipment currently worn or carried by a crew member. */
+export interface CrewGear {
+  tool: GearItem | null;
+  weapon: GearItem | null;
+  suit: GearItem | null;
+}
+
+/** An item currently being built inside a Workshop room. */
+export interface CraftJob {
+  /** Key in GEAR_CATALOG. */
+  kind: string;
+  /** Seconds left until finished. At 0 the Workshop glows and can be tapped to collect. */
+  remaining: number;
+  /** Starting seconds, for the progress bar. */
+  duration: number;
+}
 
 export interface Breach {
   /** Repair points left. Crew working in the room reduce this; at 0 the hole is sealed. */
@@ -48,17 +98,25 @@ export interface Room {
   /** Grid position. col 0 is next to the docked ship; rows go top (0) to bottom. */
   col: number;
   row: number;
-  /** 1..3. Higher level = faster production / more storage. */
+  /** 1..3. Higher level = faster production / more storage / rarer crafting blueprints. */
   level: number;
   /** null when the hull is fine. */
   breach: Breach | null;
+  /** Bonus harvest accumulated in this room (0..harvestTarget). Tap the glowing room to collect! */
+  harvest: number;
+  /** True when the harvest batch is full and the room is glowing ready to tap. */
+  harvestReady: boolean;
+  /** Current Overdrive (rush) failure risk (0..1). Rises when rushed, cools down over time. */
+  rushRisk: number;
+  /** Active crafting job (only used by Workshop rooms). */
+  craft: CraftJob | null;
 }
 
 export interface CrewMember {
   id: number;
   name: string;
   skills: Record<SkillId, number>;
-  /** 0..100. At 0 the crew member is knocked out and cannot work until they recover. */
+  /** Current health (0..crewMaxHp). At 0 the crew member is knocked out until they recover. */
   health: number;
   /** Room they work in, or null for "resting in the Command Deck". */
   roomId: number | null;
@@ -68,6 +126,16 @@ export interface CrewMember {
   train: number;
   /** Suit colour, a number like 0xff8800, so each crew member looks a bit different. */
   color: number;
+  /** Character level (1..50). Higher level = more health, work speed, and combat power. */
+  level: number;
+  /** Experience points earned toward the next level. */
+  xp: number;
+  /** Levels waiting to be claimed by tapping the glowing crew member! */
+  pendingLevelUps: number;
+  /** Hair, skin, expression and accessory for drawing expressive characters. */
+  look: CrewLook;
+  /** Equipped tool, weapon, and suit. */
+  gear: CrewGear;
 }
 
 /** An escape pod drifting by the station, waiting for you to take it aboard or pass. */
@@ -77,6 +145,8 @@ export interface Pod {
   survivor: CrewMember;
   /** Supplies on board, if any. */
   loot: Partial<Resources>;
+  /** Rare crafting parts on board, if any. */
+  parts?: Partial<Parts>;
   /** Secret: a pirate is hiding inside! (The UI never shows this.) */
   stowaway: boolean;
   /** Seconds before it drifts away. */
@@ -125,6 +195,12 @@ export interface StationState {
   /** Random number generator state. Kept in the save so both phones roll the same dice. */
   seed: number;
   resources: Resources;
+  /** Rare salvage parts for crafting gear in the Workshop. */
+  parts: Parts;
+  /** Unequipped tools, weapons, and suits stored in the Station Locker. */
+  inventory: GearItem[];
+  /** Station morale (0..100). Happy crew work and level up faster. */
+  morale: number;
   rooms: Room[];
   crew: CrewMember[];
   mission: Mission | null;
@@ -146,6 +222,7 @@ export interface StationState {
   /** Counters for new ids, so ids never repeat. */
   nextRoomId: number;
   nextCrewId: number;
+  nextGearId: number;
   /** Fun totals shown in the menu. */
   stats: {
     breachesSealed: number;
@@ -153,6 +230,9 @@ export interface StationState {
     survivorsRescued: number;
     quizzesCorrect: number;
     boardersRepelled: number;
+    harvestsCollected: number;
+    itemsCrafted: number;
+    crewLevelUps: number;
   };
 }
 
@@ -168,6 +248,13 @@ export type Action =
   | { type: 'demolish'; roomId: number }
   | { type: 'assign'; crewId: number; roomId: number | null }
   | { type: 'patch'; roomId: number }
+  | { type: 'collectRoom'; roomId: number }
+  | { type: 'overdriveRoom'; roomId: number }
+  | { type: 'levelUpCrew'; crewId: number }
+  | { type: 'startCraft'; roomId: number; gearKind: string }
+  | { type: 'cancelCraft'; roomId: number }
+  | { type: 'equipGear'; crewId: number; gearId: number }
+  | { type: 'unequipGear'; crewId: number; slot: GearSlot }
   | { type: 'launchMission'; kind: string; crewIds: number[] }
   | { type: 'acceptPod'; podId: number }
   | { type: 'passPod'; podId: number }

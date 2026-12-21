@@ -230,13 +230,16 @@ describe('missions v2', () => {
 });
 
 describe('escape pods', () => {
-  const live = (s: ReturnType<typeof newStation>, seconds: number) => {
-    for (let i = 1; i <= seconds; i++) advance(s, s.lastTick + 1000);
+  const live = (s: ReturnType<typeof newStation>, seconds: number, stopOnPod = false) => {
+    for (let i = 1; i <= seconds; i++) {
+      advance(s, s.lastTick + 1000);
+      if (stopOnPod && s.pods.length > 0) break;
+    }
   };
 
   it('pods drift by while playing, and you choose who comes aboard', () => {
     const s = newStation(T0, 41);
-    live(s, 400);
+    live(s, 3000, true);
     expect(s.pods.length).toBeGreaterThan(0);
     // Command Deck has 6 beds and 4 crew: room for two survivors straight away
     const pod = s.pods[0];
@@ -256,12 +259,116 @@ describe('escape pods', () => {
 
   it('passing lets a pod go, and no pods come while nobody is playing', () => {
     const s = newStation(T0, 42);
-    live(s, 400);
+    live(s, 3000, true);
     const pass = applyAction(s, { type: 'passPod', podId: s.pods[0].id });
     expect(pass.ok && pass.state.pods.length).toBe(s.pods.length - 1);
     const away = newStation(T0, 43);
     advance(away, T0 + 3_600_000);
     // Only the last 30 seconds count as "playing", so any pod must have arrived then.
     expect(away.log.filter((e) => e.tag === 'pod-arrived').every((e) => e.t > away.lastTick - 31_000)).toBe(true);
+  });
+});
+
+describe('harvests, crew level-ups, and workshop crafting', () => {
+  it('rooms fill a glowing harvest batch and collecting grants bonus resources + XP', () => {
+    const s = newStation(T0, 51);
+    s.createdAt = T0 + 1e9; // keep events quiet
+    const solar = roomAt(s, 1, 2)!;
+    // Starter rooms begin partially filled and reach harvestReady after a relaxed cycle
+    advance(s, T0 + 240_000);
+    expect(solar.harvestReady).toBe(true);
+    s.resources.power = 20;
+    const worker = s.crew.find((c) => c.roomId === solar.id)!;
+    const xpBefore = worker.xp + worker.pendingLevelUps * 100;
+    const res = applyAction(s, { type: 'collectRoom', roomId: solar.id });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.state.resources.power).toBeGreaterThan(20);
+    expect(res.state.rooms.find((r) => r.id === solar.id)!.harvestReady).toBe(false);
+    expect(res.state.stats.harvestsCollected).toBe(1);
+    const wAfter = res.state.crew.find((c) => c.id === worker.id)!;
+    expect(wAfter.xp + wAfter.pendingLevelUps * 100).toBeGreaterThan(xpBefore);
+  });
+
+  it('crew earn pending level-ups and one tap claims all pending levels without away-XP spam', () => {
+    const away = newStation(T0, 56);
+    advance(away, T0 + 6 * 3_600_000); // 6 hours away should NOT pile up pending level-ups
+    expect(away.crew.every((c) => c.pendingLevelUps === 0)).toBe(true);
+
+    const s = newStation(T0, 52);
+    const c = s.crew[0];
+    c.pendingLevelUps = 2;
+    c.health = 50;
+    const scrapBefore = s.resources.scrap;
+    const r = applyAction(s, { type: 'levelUpCrew', crewId: c.id });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const c2 = r.state.crew.find((x) => x.id === c.id)!;
+    expect(c2.level).toBe(3);
+    expect(c2.pendingLevelUps).toBe(0);
+    expect(c2.health).toBe(110); // 100 base + 10 for reaching level 3
+    expect(r.state.resources.scrap).toBeGreaterThan(scrapBefore);
+    expect(r.state.stats.crewLevelUps).toBe(2);
+  });
+
+  it('workshop crafts gear, tapping collects it, and equipping boosts crew stats', () => {
+    let s = newStation(T0, 53);
+    s.createdAt = T0 + 1e9;
+    s.resources.scrap = 200;
+    s.parts = { chips: 5, cells: 5, alloys: 2 };
+    const built = applyAction(s, { type: 'build', roomType: 'workshop', col: 3, row: 2 });
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    s = built.state;
+    const shop = roomAt(s, 3, 2)!;
+    const worker = s.crew[0];
+    const assigned = applyAction(s, { type: 'assign', crewId: worker.id, roomId: shop.id });
+    if (!assigned.ok) throw new Error(assigned.error);
+    s = assigned.state;
+    const started = applyAction(s, { type: 'startCraft', roomId: shop.id, gearKind: 'arcpistol' });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    s = started.state;
+    expect(s.parts.cells).toBe(4);
+    advance(s, T0 + 200_000);
+    const shopAfter = s.rooms.find((r) => r.id === shop.id)!;
+    expect(shopAfter.craft?.remaining).toBe(0);
+    const invBefore = s.inventory.length;
+    const collected = applyAction(s, { type: 'collectRoom', roomId: shop.id });
+    expect(collected.ok).toBe(true);
+    if (!collected.ok) return;
+    s = collected.state;
+    expect(s.inventory.length).toBe(invBefore + 1);
+    const pistol = s.inventory.find((g) => g.kind === 'arcpistol')!;
+    const eq = applyAction(s, { type: 'equipGear', crewId: worker.id, gearId: pistol.id });
+    expect(eq.ok).toBe(true);
+    if (!eq.ok) return;
+    expect(eq.state.crew.find((c) => c.id === worker.id)!.gear.weapon?.kind).toBe('arcpistol');
+  });
+
+  it('overdrive rushes a room and raises risk', () => {
+    const s = newStation(T0, 54);
+    const solar = roomAt(s, 1, 2)!;
+    const riskBefore = solar.rushRisk;
+    const r = applyAction(s, { type: 'overdriveRoom', roomId: solar.id });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const solarAfter = r.state.rooms.find((x) => x.id === solar.id)!;
+    expect(solarAfter.rushRisk).toBeGreaterThan(riskBefore);
+  });
+
+  it('v2 saves migrate cleanly to v3 with looks, gear, parts, and harvest fields', () => {
+    const old: any = JSON.parse(JSON.stringify(newStation(T0, 55)));
+    old.v = 2;
+    delete old.parts; delete old.inventory; delete old.morale; delete old.nextGearId;
+    for (const r of old.rooms) { delete r.harvest; delete r.harvestReady; delete r.rushRisk; delete r.craft; }
+    for (const c of old.crew) { delete c.level; delete c.xp; delete c.pendingLevelUps; delete c.look; delete c.gear; }
+    const m = migrate(old);
+    expect(m.v).toBe(3);
+    expect(m.parts.chips).toBeGreaterThanOrEqual(0);
+    expect(m.inventory.length).toBeGreaterThan(0);
+    expect(m.crew[0].level).toBe(1);
+    expect(m.crew[0].look).toBeTruthy();
+    expect(m.crew[0].gear).toEqual({ tool: null, weapon: null, suit: null });
   });
 });

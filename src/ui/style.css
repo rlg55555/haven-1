@@ -22,24 +22,30 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); c
 button { font: inherit; color: inherit; cursor: pointer; }
 h2, h3 { font-family: var(--head); margin: 0; }
 
-/* ---------- top bar ---------- */
-#hud { position: fixed; top: 0; left: 0; right: 0; padding: calc(6px + var(--safe-top)) 8px 6px;
-  background: linear-gradient(#05070fee 70%, #05070f00); pointer-events: none; z-index: 5; }
+/* ---------- top bar (sleek Fallout Shelter-inspired survival gauges!) ---------- */
+#hud { position: fixed; top: 0; left: 0; right: 0; padding: calc(5px + var(--safe-top)) 8px 4px;
+  background: linear-gradient(#03050ce6 60%, #03050c00); pointer-events: none; z-index: 5; }
 #hud > * { pointer-events: auto; }
-#title-row { display: flex; align-items: center; gap: 10px; margin-bottom: 5px; }
-#station-name { font-family: var(--head); font-weight: 700; font-size: 19px; background: none; border: 0; padding: 0; color: var(--ink); }
-#crew-count { color: var(--dim); font-size: 13px; }
-#sync-badge { margin-left: auto; font-size: 12px; padding: 2px 8px; border-radius: 99px; background: var(--panel2); color: var(--dim); }
+#title-row { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+#station-name { font-family: var(--head); font-weight: 700; font-size: 17px; background: none; border: 0; padding: 0; color: var(--ink); }
+#crew-count { color: var(--dim); font-size: 12px; }
+#sync-badge { margin-left: auto; font-size: 11px; padding: 2px 7px; border-radius: 99px; background: var(--panel2); color: var(--dim); }
 #sync-badge.online { background: #163d22; color: var(--good); }
 #sync-badge.error, #sync-badge.offline { background: #3d1616; color: var(--bad); }
-#resources { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
-@media (min-width: 640px) { #resources { grid-template-columns: repeat(7, minmax(0, 1fr)); } }
-.res { background: #0f1628d9; border: 1px solid var(--line); border-radius: 8px; padding: 3px 6px; font-size: 13px; position: relative; overflow: hidden; white-space: nowrap; }
-.res b { font-variant-numeric: tabular-nums; }
-.res .rate { font-size: 11px; color: var(--dim); margin-left: 3px; }
-.res .rate.neg { color: var(--bad); }
-.res .bar { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--c, var(--cyan)); }
-.res.low { border-color: var(--bad); animation: pulse 1s infinite; }
+#resources { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.res-gauges { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; flex: 1 1 320px; }
+.res-counters { display: flex; gap: 5px; flex: 0 0 auto; }
+.gauge { background: #0a1020dd; border: 1px solid #243352; border-radius: 7px; padding: 3px 6px 5px; font-size: 12px; position: relative; overflow: hidden; white-space: nowrap; }
+.gauge-top { display: flex; align-items: center; justify-content: space-between; gap: 3px; }
+.gauge b { font-variant-numeric: tabular-nums; font-size: 12px; }
+.gauge .rate { font-size: 10px; color: var(--dim); }
+.gauge .rate.neg { color: var(--bad); }
+.gauge-track { position: relative; height: 5px; border-radius: 3px; background: #111c33; margin-top: 2px; overflow: hidden; }
+.gauge-fill { height: 100%; border-radius: 3px; background: var(--gc, #4ade80); transition: width 0.3s ease; }
+.gauge-tick { position: absolute; top: 0; bottom: 0; left: 20%; width: 1.5px; background: #ffffff99; }
+.gauge.low { border-color: var(--bad); animation: pulse 1s infinite; }
+.res-pill { background: #0a1020dd; border: 1px solid #243352; border-radius: 7px; padding: 4px 8px; font-size: 12px; white-space: nowrap; display: flex; align-items: center; gap: 4px; }
+.res-pill b { font-variant-numeric: tabular-nums; }
 @keyframes pulse { 50% { background: #3d1616; } }
 
 /* ---------- bottom dock ---------- */
@@ -52,7 +58,7 @@ h2, h3 { font-family: var(--head); margin: 0; }
 #dock button.alert { border-color: var(--bad); }
 
 /* ---------- bottom sheet ---------- */
-#sheet { position: fixed; left: 0; right: 0; bottom: calc(66px + var(--safe-bottom)); max-height: 62vh; max-height: 62dvh; z-index: 7;
+#sheet { position: fixed; left: 0; right: 0; bottom: calc(66px + var(--safe-bottom)); max-height: min(62vh, calc(100vh - 210px)); max-height: min(62dvh, calc(100dvh - 210px)); z-index: 7;
   background: var(--panel); border-top: 2px solid var(--accent); border-radius: 16px 16px 0 0; display: flex; flex-direction: column;
   box-shadow: 0 -10px 30px #000a; max-width: 720px; margin: 0 auto; }
 #sheet-head { display: flex; align-items: center; padding: 10px 12px 6px 14px; gap: 8px; }
@@ -135,3 +141,28 @@ select, input[type=text] { font: inherit; font-size: 16px; background: var(--bg)
 #reporter textarea { width: 100%; box-sizing: border-box; background: #0b1424; color: var(--ink); border: 1px solid var(--line); border-radius: 8px;
   padding: 10px; font: inherit; font-size: 16px; resize: vertical; touch-action: auto; }
 #reporter .rep-send { font-size: 17px; padding: 12px; }
+
+/* ---------- Crew cards, gear rarity, workshop & tactile buttons ---------- */
+.morale-pill { font-size: 12px; color: var(--good); background: var(--panel2); padding: 2px 7px; border-radius: 99px; }
+.lvl-chip { display: inline-block; font-family: var(--head); font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 99px;
+  background: #2b2310; border: 1px solid #facc15; color: #ffe066; margin-left: 4px; vertical-align: middle; }
+.btn.glow-gold { background: linear-gradient(135deg, #facc15, #f97316); border-color: #fef08a; color: #1c0f02; font-weight: 700;
+  box-shadow: 0 0 12px #facc1588; }
+.btn.glow-cyan { background: linear-gradient(135deg, #2dd4bf, #38bdf8); border-color: #a5f3fc; color: #051824; font-weight: 700;
+  box-shadow: 0 0 12px #38bdf888; }
+.parts-bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.part-chip { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; font-size: 13px; }
+.gear-card { display: flex; align-items: center; gap: 10px; background: var(--panel2); border: 1px solid var(--line);
+  border-left: 4px solid var(--rc, #cbd5e1); border-radius: 10px; padding: 8px 10px; margin: 6px 0; }
+.gear-card .g-icon { font-size: 22px; width: 28px; text-align: center; }
+.gear-card .grow { flex: 1; }
+.rarity-tag { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px; color: var(--rc, #cbd5e1); }
+.crew-head { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+.avatar { width: 58px; height: 58px; border-radius: 12px; background: #091124; border: 2px solid var(--line); flex-shrink: 0; overflow: hidden; object-fit: cover; display: block; }
+.avatar-sm { width: 42px; height: 42px; border-radius: 10px; background: #091124; border: 1.5px solid var(--line); flex-shrink: 0; object-fit: cover; display: block; }
+.room-thumb { width: 68px; height: 38px; border-radius: 8px; object-fit: cover; border: 1.5px solid var(--rc, var(--line)); flex-shrink: 0; background: #091124; }
+.xp-bar { height: 6px; border-radius: 3px; background: #1e293b; overflow: hidden; margin-top: 4px; }
+.xp-bar i { display: block; height: 100%; background: linear-gradient(90deg, #38bdf8, #facc15); }
+.slot-grid { display: grid; gap: 6px; margin: 8px 0; }
+.gear-badges { display: inline-flex; gap: 4px; margin-left: 6px; font-size: 13px; }
+.overdrive-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; flex-wrap: wrap; }

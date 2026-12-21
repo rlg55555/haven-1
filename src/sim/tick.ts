@@ -8,16 +8,23 @@
  * up with exactly the same station. That's the trick behind co-op syncing.
  */
 import {
-  ALIEN_GRACE_SECONDS, AWAY_AFTER_SECONDS, AWAY_MIN_HEALTH, BACKUP_LIFE_SUPPORT, BOARDING_WARNING_SECONDS, CALM_AFTER_RETURN_SECONDS, BOARDER_DAMAGE, BOARDER_HP, BOARDER_LOOT, BOARDER_MOVE_SECONDS, BOARDER_THEFT, BOARDING_CHANCE,
-  GUARD_BONUS, MAX_SKILL, NEIGHBOR_BONUS, PIRATE_GRACE_SECONDS, SKILL_INFO, TRAIN_SECONDS, fightDamage,
-  BREACH_CHANCE, BREACH_GRACE_SECONDS, BREACH_HP, BREACH_LEAK, CREW_NEEDS, DATA_PER_FACT, HEAL_RATE,
-  MAX_CATCHUP_SECONDS, MISSIONS, MAX_WAITING_PODS, POD_CHANCE_EARLY, POD_CHANCE_LATE, POD_EARLY_CREW, POD_LOOT, POD_LOOT_CHANCE, POD_STOWAWAY_CHANCE, POD_WAIT_SECONDS, RESOURCE_ORDER, ROOM_TYPES, STARVE_DAMAGE, levelMultiplier,
-  TROUBLE_CARGO_LOSS, TROUBLE_DAMAGE, cargoMultiplier, missionDanger, pilotMultiplier, repairRate, skillMultiplier,
+  ALIEN_GRACE_SECONDS, AWAY_AFTER_SECONDS, AWAY_MIN_HEALTH, BACKUP_LIFE_SUPPORT, BASE_RUSH_RISK,
+  BOARDER_DAMAGE, BOARDER_HP, BOARDER_LOOT, BOARDER_MOVE_SECONDS, BOARDER_PARTS, BOARDER_THEFT,
+  BOARDING_CHANCE, BOARDING_WARNING_SECONDS, BREACH_CHANCE, BREACH_GRACE_SECONDS, BREACH_HP,
+  BREACH_LEAK, CALM_AFTER_RETURN_SECONDS, CREW_NEEDS, DATA_PER_FACT, GEAR_CATALOG, GUARD_BONUS,
+  HARVEST_CYCLE_SECONDS, HEAL_RATE, MAX_CATCHUP_SECONDS, MAX_SKILL, MAX_WAITING_PODS, MISSIONS, NEIGHBOR_BONUS, PART_INFO,
+  PIRATE_GRACE_SECONDS, POD_CHANCE_EARLY, POD_CHANCE_LATE, POD_EARLY_CREW, POD_LOOT, POD_LOOT_CHANCE,
+  POD_STOWAWAY_CHANCE, POD_WAIT_SECONDS, RESOURCE_ORDER, ROOM_TYPES, RUSH_RISK_COOLDOWN_PER_SEC,
+  SKILL_INFO, STARVE_DAMAGE, TRAIN_SECONDS, TROUBLE_CARGO_LOSS, TROUBLE_DAMAGE, cargoMultiplier,
+  harvestTarget, levelMultiplier, missionDanger, pilotMultiplier, skillMultiplier,
 } from './content';
 import { chance, pick, randInt } from './rng';
 import { GOALS } from './goals';
-import { addLog, beds, caps, crewById, crewInRoom, makeCrew } from './state';
-import type { CrewMember, ResourceId, Resources, Room, StationState } from './types';
+import {
+  addLog, beds, caps, crewById, crewDefense, crewFightDamage, crewInRoom, crewMaxHp, crewRepairRate,
+  crewWorkBonus, effectiveSkill, equippedBlueprints, grantXp, makeCrew, moraleMultiplier,
+} from './state';
+import type { CrewMember, PartId, Parts, ResourceId, Resources, Room, StationState } from './types';
 
 /**
  * Runs the station forward to `now` (ms). Changes `s` in place and returns it.
@@ -59,6 +66,7 @@ export function step(s: StationState, live = true): void {
   s.lastTick += 1000;
   const t = s.lastTick;
   applyEconomy(s, true, live);
+  applyCrafting(s, t);
   applyRepairs(s, t);
   applyHealth(s, live);
   if (live && t >= s.calmUntil) applyRandomEvents(s, t);
@@ -67,7 +75,7 @@ export function step(s: StationState, live = true): void {
   applyResearch(s, t);
   if (live) applyBoarders(s, t);
   applyGoals(s, t);
-  applyTraining(s, t);
+  applyTraining(s, t, live);
 }
 
 /**
@@ -90,6 +98,11 @@ export function applyEconomy(s: StationState, clamp: boolean, live = true): void
   // 2. Rooms work.
   const hasPower = r.power > 0;
   for (const room of s.rooms) {
+    // Cool down Overdrive risk gradually over time.
+    if (clamp && room.rushRisk > BASE_RUSH_RISK) {
+      room.rushRisk = Math.max(BASE_RUSH_RISK, Math.round((room.rushRisk - RUSH_RISK_COOLDOWN_PER_SEC) * 10000) / 10000);
+    }
+
     const def = ROOM_TYPES[room.type];
     if (room.breach) {
       if (live) r.oxygen -= BREACH_LEAK; // air escaping through the hole
@@ -105,21 +118,42 @@ export function applyEconomy(s: StationState, clamp: boolean, live = true): void
     const okIngredients = Object.entries(uses).every(([res, amt]) => r[res as ResourceId] >= (amt ?? 0) * workers.length);
     if (!okIngredients) continue;
 
-    r[def.makes] += workerOutput(room, workers, sameTypeNeighbors(s, room));
+    const made = workerOutput(room, workers, sameTypeNeighbors(s, room), s.morale);
+    r[def.makes] += made;
     for (const [res, amt] of Object.entries(uses)) r[res as ResourceId] -= (amt ?? 0) * workers.length;
     for (const [res, amt] of Object.entries(def.bonus ?? {})) r[res as ResourceId] += (amt ?? 0) * workers.length;
     r.power -= def.power;
+
+    // Fill the tap-to-collect bonus harvest batch on a calm ~3-4 minute cadence
+    // (staffing & upgrading gives bigger payouts rather than frantic click-spam!).
+    if (clamp && def.harvestBatch > 0 && !room.harvestReady) {
+      const target = harvestTarget(room.type, room.level);
+      const avgSkill = def.skill
+        ? workers.reduce((sum, w) => sum + effectiveSkill(w, def.skill!), 0) / workers.length
+        : 5;
+      const cycleSpeed = Math.min(1.5, 0.85 + workers.length * 0.12 + avgSkill * 0.03);
+      const stepGain = (target / HARVEST_CYCLE_SECONDS) * cycleSpeed;
+      room.harvest = Math.min(target, Math.round((room.harvest + stepGain) * 1000) / 1000);
+      if (room.harvest >= target) {
+        room.harvest = target;
+        room.harvestReady = true;
+      }
+    }
   }
 
   if (clamp) clampResources(s);
 }
 
 /** How much a room makes per second with these workers (ignoring power and breaches). */
-export function workerOutput(room: Room, workers: CrewMember[], neighbors = 0): number {
+export function workerOutput(room: Room, workers: CrewMember[], neighbors = 0, morale = 75): number {
   const def = ROOM_TYPES[room.type];
   let made = 0;
-  for (const w of workers) if (w.health > 0) made += def.rate * skillMultiplier(def.skill ? w.skills[def.skill] : 5);
-  return made * levelMultiplier(room.level) * (1 + NEIGHBOR_BONUS * neighbors);
+  for (const w of workers) {
+    if (w.health <= 0) continue;
+    const sk = def.skill ? effectiveSkill(w, def.skill) : 5;
+    made += def.rate * skillMultiplier(sk) * crewWorkBonus(w);
+  }
+  return made * levelMultiplier(room.level) * (1 + NEIGHBOR_BONUS * neighbors) * moraleMultiplier(morale);
 }
 
 /** How many rooms of the same type touch this room (they work together for a bonus). */
@@ -127,13 +161,45 @@ export function sameTypeNeighbors(s: StationState, room: Room): number {
   return s.rooms.filter((r) => r.type === room.type && Math.abs(r.col - room.col) + Math.abs(r.row - room.row) === 1).length;
 }
 
-/** Crew slowly get better at the skill their room uses. */
-function applyTraining(s: StationState, t: number): void {
+/** Advances active crafting jobs in Workshop rooms. */
+function applyCrafting(s: StationState, t: number): void {
+  const hasPower = s.resources.power > 0;
+  for (const room of s.rooms) {
+    if (room.type !== 'workshop' || !room.craft || room.craft.remaining <= 0) continue;
+    if (room.breach || s.boarders?.roomId === room.id || !hasPower) continue;
+    const workers = crewInRoom(s, room.id).filter((c) => c.health > 0);
+    if (workers.length === 0) continue;
+    let speed = 0;
+    for (const w of workers) speed += (0.65 + effectiveSkill(w, 'eng') * 0.12) * crewWorkBonus(w);
+    speed *= levelMultiplier(room.level);
+    room.craft.remaining = Math.max(0, Math.round((room.craft.remaining - speed) * 100) / 100);
+    s.resources.power = Math.max(0, Math.round((s.resources.power - ROOM_TYPES.workshop.power) * 1000) / 1000);
+    if (room.craft.remaining <= 0) {
+      const bp = GEAR_CATALOG[room.craft.kind];
+      addLog(s, t, `Workshop finished building ${bp?.label ?? room.craft.kind}! Tap the Workshop to collect it.`, 'craft-ready');
+      for (const w of workers) awardCrewXp(s, t, w, 12);
+    }
+  }
+}
+
+/** Helper to award XP and notify the log once a crew member first becomes ready to level up. */
+export function awardCrewXp(s: StationState, t: number, c: CrewMember, amount: number): void {
+  const before = c.pendingLevelUps;
+  if (grantXp(c, amount) && before === 0 && c.pendingLevelUps > 0) {
+    addLog(s, t, `${c.name} is ready to level up! Tap them to celebrate.`, 'level-ready');
+  }
+}
+
+/** Crew slowly get better at the skill their room uses and earn calm XP during live play. */
+function applyTraining(s: StationState, t: number, live: boolean): void {
   for (const c of s.crew) {
     if (c.away || c.health <= 0 || c.roomId === null) continue;
     const room = s.rooms.find((r) => r.id === c.roomId);
     const skill = room ? ROOM_TYPES[room.type].skill : null;
-    if (!room || !skill || room.breach || c.skills[skill] >= MAX_SKILL) continue;
+    if (!room || !skill || room.breach) continue;
+    // Only earn passive XP while playing live, so overnight catch-up never piles up dozens of level-up clicks!
+    if (live) awardCrewXp(s, t, c, 0.025);
+    if (c.skills[skill] >= MAX_SKILL) continue;
     c.train = (c.train ?? 0) + 1;
     if (c.train >= TRAIN_SECONDS * c.skills[skill]) {
       c.train = 0;
@@ -157,10 +223,12 @@ function applyRepairs(s: StationState, t: number): void {
   for (const room of s.rooms) {
     if (!room.breach) continue;
     const workers = crewInRoom(s, room.id).filter((c) => c.health > 0);
-    for (const w of workers) room.breach.hp -= repairRate(w.skills.eng);
+    for (const w of workers) room.breach.hp -= crewRepairRate(w);
     if (room.breach.hp <= 0) {
       room.breach = null;
       s.stats.breachesSealed++;
+      s.morale = Math.min(100, Math.round((s.morale + 3) * 10) / 10);
+      for (const w of workers) awardCrewXp(s, t, w, 20);
       addLog(s, t, `Crew sealed the hull breach in ${ROOM_TYPES[room.type].label}.`, 'sealed');
     }
   }
@@ -173,15 +241,28 @@ function applyHealth(s: StationState, live: boolean): void {
   const floor = live ? 0 : AWAY_MIN_HEALTH;
   for (const c of s.crew) {
     if (c.away) continue;
-    c.health = suffering ? Math.max(Math.min(c.health, floor), c.health - STARVE_DAMAGE) : Math.min(100, c.health + HEAL_RATE);
+    const maxHp = crewMaxHp(c);
+    c.health = suffering
+      ? Math.max(Math.min(c.health, floor), c.health - STARVE_DAMAGE)
+      : Math.min(maxHp, c.health + HEAL_RATE);
     if (!live && c.health < floor) c.health = Math.min(floor, c.health + HEAL_RATE * 5); // away: patch people up
     c.health = Math.round(c.health * 100) / 100;
   }
+  // Gentle morale drift based on living conditions.
+  const quartersBonus = Math.min(15, s.rooms.filter((rm) => rm.type === 'quarters').length * 4);
+  const targetMorale = suffering ? 25 : 80 + quartersBonus;
+  const delta = suffering ? -0.12 : 0.025;
+  if (suffering && !live) {
+    s.morale = Math.max(65, s.morale);
+  } else if (s.morale < targetMorale) {
+    s.morale = Math.min(targetMorale, Math.round((s.morale + Math.abs(delta)) * 100) / 100);
+  } else if (suffering && s.morale > targetMorale) {
+    s.morale = Math.max(targetMorale, Math.round((s.morale + delta) * 100) / 100);
+  }
 }
 
-/** Micrometeorites and escape pods. */
+/** Micrometeorites and random hazards. */
 function applyRandomEvents(s: StationState, t: number): void {
-  // Micrometeorite strike
   const age = (t - s.createdAt) / 1000;
   if (age > BREACH_GRACE_SECONDS && chance(s, BREACH_CHANCE)) {
     const targets = s.rooms.filter((r) => r.type !== 'command' && !r.breach);
@@ -205,17 +286,22 @@ function applyPods(s: StationState, t: number): void {
   const survivor = makeCrew(s);
   survivor.health = randInt(s, 50, 100);
   const loot: Partial<Resources> = {};
+  const parts: Partial<Parts> = {};
   if (chance(s, POD_LOOT_CHANCE)) {
     const [res, range] = pick(s, Object.entries(POD_LOOT) as [ResourceId, [number, number]][]);
     loot[res] = randInt(s, range[0], range[1]);
   }
+  if (chance(s, 0.35)) {
+    const pt = pick(s, ['chips', 'cells'] as const);
+    parts[pt] = 1;
+  }
   const age = (t - s.createdAt) / 1000;
   const stowaway = age > PIRATE_GRACE_SECONDS && chance(s, POD_STOWAWAY_CHANCE);
-  s.pods.push({ id: survivor.id, survivor, loot, stowaway, remaining: POD_WAIT_SECONDS });
+  s.pods.push({ id: survivor.id, survivor, loot, parts, stowaway, remaining: POD_WAIT_SECONDS });
   addLog(s, t, `An escape pod is drifting by! ${survivor.name} is inside. Take them aboard?`, 'pod-arrived');
 }
 
-/** Counts down the ship mission and brings home the loot (or trouble). */
+/** Counts down the ship mission and brings home the loot, rare parts, and XP (or trouble). */
 function applyMission(s: StationState, t: number, live = true): void {
   const m = s.mission;
   if (!m) return;
@@ -223,9 +309,17 @@ function applyMission(s: StationState, t: number, live = true): void {
   if (m.remaining > 0) return;
   const def = MISSIONS[m.kind];
   const team = m.crewIds.map((id) => crewById(s, id)).filter((c): c is CrewMember => !!c);
-  const bestPil = Math.max(1, ...team.map((c) => c.skills.pil));
-  const trouble = def && live ? chance(s, missionDanger(def.danger, bestPil)) : false; // no trouble while away
-  const mult = pilotMultiplier(bestPil) * cargoMultiplier(team.length || 1) * (trouble ? 1 - TROUBLE_CARGO_LOSS : 1);
+  const bestPil = Math.max(1, ...team.map((c) => effectiveSkill(c, 'pil')));
+  let safetyBonus = 0;
+  let lootBonus = 1;
+  for (const c of team) {
+    for (const bp of equippedBlueprints(c)) {
+      safetyBonus += bp.missionSafety ?? 0;
+      lootBonus += bp.missionLoot ?? 0;
+    }
+  }
+  const trouble = def && live ? chance(s, missionDanger(def.danger, bestPil, safetyBonus)) : false; // no trouble while away
+  const mult = pilotMultiplier(bestPil) * cargoMultiplier(team.length || 1) * lootBonus * (trouble ? 1 - TROUBLE_CARGO_LOSS : 1);
   const got: string[] = [];
   if (def) {
     for (const [res, range] of Object.entries(def.loot) as [ResourceId, [number, number]][]) {
@@ -233,11 +327,22 @@ function applyMission(s: StationState, t: number, live = true): void {
       s.resources[res] += amt;
       got.push(`${amt} ${res}`);
     }
+    if (def.partLoot) {
+      for (const [partId, range] of Object.entries(def.partLoot) as [PartId, [number, number]][]) {
+        const amt = Math.max(1, Math.round(randInt(s, range[0], range[1]) * (trouble ? 0.5 : 1)));
+        s.parts[partId] = (s.parts[partId] ?? 0) + amt;
+        got.push(`${amt} ${PART_INFO[partId].label}`);
+      }
+    }
   }
   clampResources(s);
   for (const c of team) {
     c.away = false;
-    if (trouble) c.health = Math.max(0, c.health - TROUBLE_DAMAGE);
+    if (trouble) {
+      const dmg = Math.round(TROUBLE_DAMAGE * (1 - crewDefense(c)));
+      c.health = Math.max(0, c.health - dmg);
+    }
+    awardCrewXp(s, t, c, trouble ? 20 : 35);
   }
   s.mission = null;
   s.stats.missionsFlown++;
@@ -294,10 +399,11 @@ function applyBoarders(s: StationState, t: number): void {
   const fighters = defendersIn(s, room.id);
   const guardList = guards(s).filter((g) => !fighters.includes(g));
   let damage = 0;
-  for (const c of fighters) damage += fightDamage(c.skills.eng, c.skills.pil);
-  for (const c of guardList) damage += fightDamage(c.skills.eng, c.skills.pil) * GUARD_BONUS;
+  for (const c of fighters) damage += crewFightDamage(c);
+  for (const c of guardList) damage += crewFightDamage(c) * GUARD_BONUS;
   b.hp = Math.round((b.hp - damage) * 100) / 100;
 
+  const all = [...fighters, ...guardList];
   if (b.hp <= 0) {
     const loot = BOARDER_LOOT[b.kind] as Partial<Record<ResourceId, [number, number]>>;
     const got: string[] = [];
@@ -306,18 +412,32 @@ function applyBoarders(s: StationState, t: number): void {
       s.resources[res] += amt;
       got.push(`${amt} ${res}`);
     }
+    for (const [partId, range] of Object.entries(BOARDER_PARTS[b.kind]) as [PartId, [number, number]][]) {
+      const amt = randInt(s, range[0], range[1]);
+      s.parts[partId] = (s.parts[partId] ?? 0) + amt;
+      got.push(`${amt} ${PART_INFO[partId].label}`);
+    }
     clampResources(s);
     s.stats.boardersRepelled++;
-    addLog(s, t, `The ${b.kind} are beaten! The crew grabbed ${got.join(' and ')} from them.`, 'repelled');
+    s.morale = Math.min(100, Math.round((s.morale + 5) * 10) / 10);
+    for (const c of all) awardCrewXp(s, t, c, 28);
+    addLog(s, t, `The ${b.kind} are beaten! The crew grabbed ${got.join(', ')} from them.`, 'repelled');
     s.boarders = null;
     return;
   }
 
-  const all = [...fighters, ...guardList];
   if (all.length > 0) {
-    // Boarders hit back, spread across everyone fighting.
-    const hit = (BOARDER_DAMAGE[b.kind] * b.count) / all.length;
-    for (const c of all) c.health = Math.max(0, Math.round((c.health - hit) * 100) / 100);
+    // Cryo Blasters slow down boarders and cut their damage!
+    let chill = 0;
+    for (const c of all) {
+      for (const bp of equippedBlueprints(c)) chill = Math.max(chill, bp.chillBoarders ?? 0);
+    }
+    // Boarders hit back, spread across everyone fighting, reduced by each defender's armor.
+    const rawHit = (BOARDER_DAMAGE[b.kind] * b.count * (1 - chill)) / all.length;
+    for (const c of all) {
+      const hit = rawHit * (1 - crewDefense(c));
+      c.health = Math.max(0, Math.round((c.health - hit) * 100) / 100);
+    }
     b.moveIn = BOARDER_MOVE_SECONDS;
     return;
   }

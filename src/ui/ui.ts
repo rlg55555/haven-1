@@ -4,25 +4,33 @@
  * Built with plain HTML (not Phaser) because text, lists and buttons are much
  * easier to make readable on a phone this way.
  *
- * Panels: build, crew, ship, log, menu, and "room" (when you tap a room).
- * Each panel is one function below that returns HTML text.
- * Buttons use data-act="..." attributes; onClick() at the bottom handles them.
+ * Panels: build, crew (roster + gear locker), crewDetail (tap any crew member),
+ * ship, log, menu, pods, and room (tap any room).
  */
 import {
-  BUILD_ORDER, DATA_PER_FACT, GOALS, defendersIn, guards, MAX_LEVEL, MISSIONS, PATCH_COST, QUIZ_COOLDOWN_SECONDS, QUIZ_REWARD_SCRAP,
-  RESOURCE_INFO, RESOURCE_ORDER, ROOM_TYPES, SKILL_INFO, beds, caps, crewInRoom, rates, roomById, slotsFor,
-  upgradeCost, workerOutput, MAX_MISSION_CREW, cargoMultiplier, missionDanger, missionFuel, pilotMultiplier, sameTypeNeighbors, NEIGHBOR_BONUS,
+  BUILD_ORDER, DATA_PER_FACT, GEAR_CATALOG, GEAR_ORDER, GOALS, HARVEST_COLLECT_BONUS,
+  MAX_LEVEL, MAX_MISSION_CREW, MISSIONS, NEIGHBOR_BONUS, PART_INFO, PART_ORDER, PATCH_COST,
+  QUIZ_COOLDOWN_SECONDS, QUIZ_REWARD_SCRAP, RARITY_INFO, RESOURCE_INFO, ROOM_TYPES,
+  SKILL_INFO, beds, caps, cargoMultiplier, crewById, crewDefense, crewFightDamage,
+  crewInRoom, crewMaxHp, crewRepairRate, defendersIn, effectiveSkill, equippedBlueprints, guards,
+  missionDanger, missionFuel, pilotMultiplier, rates, roomById, sameTypeNeighbors, slotsFor,
+  upgradeCost, workerOutput, xpForNextLevel,
 } from '../sim';
-import type { CrewMember, LogEntry, Room, RoomTypeId, SkillId, StationState } from '../sim';
+import type { CrewMember, GearSlot, LogEntry, PartId, Room, RoomTypeId, SkillId, StationState } from '../sim';
 import type { StationStore } from '../sync/store';
 import { LAB_FACTS, factFor, randomQuestion, type QuizQuestion } from '../content/learning';
+import { crewPortraitUrl } from '../game/art';
 import type { StationScene } from '../game/StationScene';
 import type { Updater } from '../updates/updater';
 import { isMuted, play, setMuted, unlockAudio } from './sfx';
 import { Reporter } from './reporter';
 
 type Panel =
-  | { kind: 'build' } | { kind: 'crew' } | { kind: 'ship' } | { kind: 'menu' }
+  | { kind: 'build' }
+  | { kind: 'crew'; tab: 'roster' | 'locker' }
+  | { kind: 'crewDetail'; crewId: number }
+  | { kind: 'ship' }
+  | { kind: 'menu' }
   | { kind: 'log'; tab: 'events' | 'facts' | 'quiz' }
   | { kind: 'room'; roomId: number }
   | { kind: 'pods' };
@@ -31,6 +39,7 @@ type Panel =
 const esc = (v: unknown) =>
   String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const fmt = (n: number) => (n >= 10 ? Math.floor(n).toString() : (Math.floor(n * 10) / 10).toString());
+const hex = (n: number) => `#${n.toString(16).padStart(6, '0')}`;
 /** Trivia pop-ups are switched off for now (Ryan: not helpful yet). Facts still collect in Log > Space facts. */
 const SHOW_FACT_POPUPS = false;
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -60,7 +69,6 @@ export class GameUI {
     $('goal').addEventListener('click', () => this.toast('Finish the goal to get the reward. A new goal appears right after.'));
     store.onChange(() => this.refresh());
     store.onToast((m) => { this.toast(m); play('error'); });
-    // The first tap anywhere turns sound on (phones require a tap first).
     document.body.addEventListener('pointerdown', () => unlockAudio(), { capture: true });
     store.onLog((e) => this.announce(e));
     updater.onChange(() => {
@@ -76,6 +84,16 @@ export class GameUI {
     if (this.pendingBuild) return;
     this.open({ kind: 'room', roomId });
     this.scene.focusRoom(roomId);
+  }
+
+  openCrew(crewId: number) {
+    if (this.pendingBuild) return;
+    this.open({ kind: 'crewDetail', crewId });
+  }
+
+  openShip() {
+    if (this.pendingBuild) return;
+    this.open({ kind: 'ship' });
   }
 
   buildAt(col: number, row: number) {
@@ -97,7 +115,6 @@ export class GameUI {
 
   // ------------------------------------------------------------------ panels
 
-  /** Opens the Menu, first grabbing a picture of the screen for "Report a problem". */
   private openMenu() {
     if (this.panel?.kind === 'menu') return;
     const what = this.panel
@@ -105,9 +122,7 @@ export class GameUI {
         ? `Room panel: ${ROOM_TYPES[this.store.state.rooms.find((r) => r.id === (this.panel as { roomId: number }).roomId)?.type ?? 'command'].label}`
         : `${this.panel.kind} panel`
       : this.pendingBuild ? `building a ${ROOM_TYPES[this.pendingBuild].label}` : 'station view (nothing open)';
-    // Light up the Menu button straight away; the picture takes about half a second.
     document.querySelector('#dock button[data-panel="menu"]')?.classList.add('active');
-    // Look for a newer build every time the Menu opens (quietly, at most once a minute).
     if (this.updater.native && this.updater.phase !== 'checking' && Date.now() - this.lastUpdateCheck > 60_000) {
       this.lastUpdateCheck = Date.now();
       this.updater.check(false);
@@ -146,15 +161,15 @@ export class GameUI {
   }
 
   private markDock() {
+    const activeKind = this.panel?.kind === 'crewDetail' ? 'crew' : this.panel?.kind;
     for (const b of document.querySelectorAll<HTMLButtonElement>('#dock button')) {
-      b.classList.toggle('active', this.panel?.kind === b.dataset.panel);
+      b.classList.toggle('active', activeKind === b.dataset.panel);
     }
   }
 
   /** Called every time the station changes (about once a second). */
   private refresh() {
     this.renderHud();
-    // Don't redraw a panel while someone is typing or choosing from a list.
     const busy = document.activeElement && ['INPUT', 'SELECT'].includes(document.activeElement.tagName);
     if (this.panel && !busy && this.panel.kind !== 'log') this.renderPanel(false);
     if (this.panel?.kind === 'log' && this.panel.tab === 'events') this.renderPanel(false);
@@ -167,7 +182,14 @@ export class GameUI {
     let html = '';
     switch (this.panel.kind) {
       case 'build': title = 'Build a room'; html = this.buildPanel(s); break;
-      case 'crew': title = `Crew (${s.crew.length}/${beds(s)} beds)`; html = this.crewPanel(s); break;
+      case 'crew': title = `Crew & Gear (${s.crew.length}/${beds(s)} beds)`; html = this.crewPanel(s, this.panel.tab); break;
+      case 'crewDetail': {
+        const c = crewById(s, this.panel.crewId);
+        if (!c) return this.close();
+        title = `${c.name} · Lv ${c.level}`;
+        html = this.crewDetailPanel(s, c);
+        break;
+      }
       case 'ship': title = 'Ship missions'; html = this.shipPanel(s); break;
       case 'log': title = 'Station Log'; html = this.logPanel(s); break;
       case 'menu': title = 'Menu'; html = this.menuPanel(s); break;
@@ -196,53 +218,101 @@ export class GameUI {
     const c = caps(s);
     const r = rates(s);
     $('station-name').textContent = s.name;
-    $('crew-count').textContent = `👩‍🚀 ${s.crew.length}/${beds(s)}`;
+    const moodEmoji = s.morale >= 80 ? '😄' : s.morale >= 55 ? '🙂' : '😟';
+    $('crew-count').innerHTML = `👩‍🚀 ${s.crew.length}/${beds(s)} <span class="morale-pill" title="Station morale gives a work speed bonus">${moodEmoji} ${Math.round(s.morale)}%</span>`;
     const badge = $('sync-badge');
     const st = this.store.syncStatus;
     badge.className = st;
     badge.textContent =
       st === 'solo' ? 'Solo' : st === 'online' ? `Co-op ${this.store.session.mode === 'coop' ? this.store.session.code : ''}` :
       st === 'connecting' ? 'Connecting…' : st === 'offline' ? 'Offline' : 'Sync problem';
-    $('resources').innerHTML = RESOURCE_ORDER.map((id) => {
+    const gauges = (['power', 'oxygen', 'water', 'food'] as const).map((id) => {
       const info = RESOURCE_INFO[id];
       const v = s.resources[id];
       const cap = c[id];
       const rate = r[id];
-      const low = id !== 'data' && id !== 'scrap' && id !== 'fuel' && v < cap * 0.15;
-      const pct = isFinite(cap) ? Math.min(100, (v / cap) * 100) : 0;
+      const pct = Math.min(100, (v / Math.max(1, cap)) * 100);
+      const low = pct < 20;
+      const barCol = low ? '#ff5c5c' : pct < 45 ? '#facc15' : '#4ade80';
       const rateTxt = Math.abs(rate) < 0.005 ? '' : `<span class="rate ${rate < 0 ? 'neg' : ''}">${rate > 0 ? '+' : ''}${Math.abs(rate) >= 1 ? rate.toFixed(1) : rate.toFixed(2)}</span>`;
-      return `<div class="res ${low ? 'low' : ''}" style="--c:#${info.color.toString(16).padStart(6, '0')}" title="${info.label}">
-        ${info.icon} <b>${fmt(v)}</b>${rateTxt}<div class="bar" style="width:${pct}%"></div></div>`;
+      return `<div class="gauge ${low ? 'low' : ''}" title="${info.label}: ${fmt(v)}/${fmt(cap)}">
+        <div class="gauge-top"><span>${info.icon} <b>${fmt(v)}</b></span>${rateTxt}</div>
+        <div class="gauge-track"><div class="gauge-fill" style="width:${pct}%;--gc:${barCol}"></div><div class="gauge-tick"></div></div>
+      </div>`;
     }).join('');
+    const counters = (['scrap', 'fuel', 'data'] as const).map((id) => {
+      const info = RESOURCE_INFO[id];
+      const v = s.resources[id];
+      return `<div class="res-pill" title="${info.label}">${info.icon} <b>${fmt(v)}</b></div>`;
+    }).join('');
+    $('resources').innerHTML = `<div class="res-gauges">${gauges}</div><div class="res-counters">${counters}</div>`;
     const g = GOALS[s.goal];
-    const reward = g ? Object.entries(g.reward).map(([r, a]) => `+${a} ${RESOURCE_INFO[r as keyof typeof RESOURCE_INFO].icon}`).join(' ') : '';
-    $('goal').innerHTML = g ? `🎯 <b>Goal ${s.goal + 1}:</b> ${esc(g.text)} <span class="muted">(${reward})</span>` : '🎯 All goals done! More are coming in a future build.';
+    const reward = g ? Object.entries(g.reward).map(([id, a]) => `+${a} ${RESOURCE_INFO[id as keyof typeof RESOURCE_INFO].icon}`).join(' ') : '';
+    $('goal').innerHTML = g ? `🎯 <b>Goal ${s.goal + 1}:</b> ${esc(g.text)} <span class="muted">(${reward})</span>` : '🎯 All goals done! Keep building and crafting legendary gear.';
     const podBtn = $('pod-alert');
     podBtn.hidden = s.pods.length === 0;
     podBtn.textContent = s.pods.length === 1 ? '🛟 Escape pod outside! Tap to see who' : `🛟 ${s.pods.length} escape pods outside! Tap to see`;
-    // Red outline on the Crew button if anyone is hurt; on Ship when it's back
-    const hurt = s.crew.some((cm) => cm.health < 50);
-    document.querySelector('#dock [data-panel=crew]')?.classList.toggle('alert', hurt);
+    const crewAlert = s.crew.some((cm) => cm.health < 50 || cm.pendingLevelUps > 0);
+    document.querySelector('#dock [data-panel=crew]')?.classList.toggle('alert', crewAlert);
   }
 
   // ------------------------------------------------------------------ build
 
   private buildPanel(s: StationState) {
-    return `<p class="muted">Rooms must touch another room. Two of the same kind side by side link up for +20% each. You have <b>${Math.floor(s.resources.scrap)}</b> 🔩 scrap.</p>` +
+    return `<p class="muted">Rooms must touch another room. Matching rooms side-by-side visually merge and gain +20% output! You have <b>${Math.floor(s.resources.scrap)}</b> 🔩 scrap.</p>` +
       BUILD_ORDER.map((type) => {
         const d = ROOM_TYPES[type];
         const can = s.resources.scrap >= d.cost;
-        return `<div class="row"><div class="icon">${d.icon}</div>
-          <div class="grow"><b>${d.label}</b><div class="muted">${esc(d.blurb)}</div></div>
+        const thumb = `<img class="room-thumb" style="--rc:${hex(d.color)}" src="./art/rooms/${type}.jpg" alt="${esc(d.label)}" onerror="this.style.display='none'" />`;
+        return `<div class="row">${thumb}
+          <div class="grow"><b>${d.icon} ${d.label}</b><div class="muted">${esc(d.blurb)}</div></div>
           <button class="btn ${can ? 'primary' : ''}" data-act="build" data-type="${type}" ${can ? '' : 'disabled'}>${d.cost} 🔩</button></div>`;
       }).join('');
   }
 
-  // ------------------------------------------------------------------ crew
+  // ------------------------------------------------------------------ Nano Banana portrait helper
 
-  private crewPanel(s: StationState) {
+  private crewAvatarHtml(c: CrewMember, small = false): string {
+    return `<img class="${small ? 'avatar-sm' : 'avatar'}" src="${crewPortraitUrl(c)}" alt="${esc(c.name)}" />`;
+  }
+
+  // ------------------------------------------------------------------ crew & gear locker
+
+  private crewPanel(s: StationState, tab: 'roster' | 'locker') {
+    const tabs = `<div class="tabs">
+      <button class="btn small ${tab === 'roster' ? 'on' : ''}" data-act="crewtab" data-tab="roster">👩‍🚀 Crew (${s.crew.length})</button>
+      <button class="btn small ${tab === 'locker' ? 'on' : ''}" data-act="crewtab" data-tab="locker">🎒 Gear Locker (${s.inventory.length})</button>
+    </div>`;
+
+    if (tab === 'locker') {
+      const partsHtml = `<div class="parts-bar">${PART_ORDER.map((p) =>
+        `<span class="part-chip">${PART_INFO[p].icon} ${PART_INFO[p].label}: <b>${s.parts[p] ?? 0}</b></span>`
+      ).join('')}</div>`;
+      const availCrew = s.crew.filter((c) => !c.away);
+      const invHtml = s.inventory.length === 0
+        ? '<div class="box muted">Your Locker is empty. Build a <b>🛠 Workshop</b> to craft tools, energy weapons, and suits!</div>'
+        : s.inventory.map((item) => {
+            const bp = GEAR_CATALOG[item.kind];
+            if (!bp) return '';
+            const rar = RARITY_INFO[bp.rarity];
+            const crewOpts = availCrew.map((c) => `<option value="${c.id}">${esc(c.name.split(' ')[0])} (Lv${c.level})</option>`).join('');
+            return `<div class="gear-card" style="--rc:${rar.color}">
+              <div class="g-icon">${bp.icon}</div>
+              <div class="grow">
+                <b>${esc(bp.label)}</b> <span class="rarity-tag">${rar.label} ${bp.slot}</span>
+                <div class="muted">${esc(bp.blurb)}</div>
+              </div>
+              ${availCrew.length ? `<div style="display:flex;flex-direction:column;gap:4px">
+                <select id="eq-who-${item.id}" style="min-height:32px;font-size:13px;padding:3px 6px">${crewOpts}</select>
+                <button class="btn small primary" data-act="locker-equip" data-gear="${item.id}">Equip</button>
+              </div>` : ''}
+            </div>`;
+          }).join('');
+      return tabs + partsHtml + invHtml;
+    }
+
     const roomsForSelect = s.rooms.filter((r) => slotsFor(r) > 0);
-    return `<p class="muted">Tip: drag a crew member onto a room. Match their best skill to the room for a bonus. Crew slowly improve the skill their room uses.</p>` +
+    return tabs + `<p class="muted">Tap any crew member on the station (or tap <b>Gear</b> below) to equip tools, weapons & suits. Drag them to move rooms!</p>` +
       s.crew.map((c) => {
         const opts = [`<option value="rest" ${c.roomId === null ? 'selected' : ''}>Resting (Command Deck)</option>`]
           .concat(roomsForSelect.map((r) => {
@@ -250,34 +320,122 @@ export class GameUI {
             const d = ROOM_TYPES[r.type];
             return `<option value="${r.id}" ${c.roomId === r.id ? 'selected' : ''} ${full ? 'disabled' : ''}>${d.icon} ${d.label}${d.skill ? ` (${SKILL_INFO[d.skill].short})` : ''}${full ? ' · full' : ''}</option>`;
           })).join('');
-        return `<div class="row"><div class="grow">${this.crewLine(c)}
-          ${c.away ? '<div class="muted">🚀 Away on the ship</div>' : `<select data-act="assign-select" data-crew="${c.id}">${opts}</select>`}</div></div>`;
+        return `<div class="row">${this.crewAvatarHtml(c, true)}<div class="grow">${this.crewLine(c)}
+          <div style="display:flex;gap:6px;margin-top:6px;align-items:center">
+            ${c.away ? '<div class="muted" style="flex:1">🚀 Away on the ship</div>' : `<select style="flex:1" data-act="assign-select" data-crew="${c.id}">${opts}</select>`}
+            ${c.pendingLevelUps > 0 ? `<button class="btn small glow-gold" data-act="levelup" data-crew="${c.id}">▲ Lv Up!</button>` : ''}
+            <button class="btn small" data-act="open-crew" data-crew="${c.id}">🎒 Gear</button>
+          </div></div></div>`;
       }).join('');
   }
 
   private crewLine(c: CrewMember, highlight?: SkillId | null) {
-    const best = (Object.keys(c.skills) as SkillId[]).reduce((a, b) => (c.skills[b] > c.skills[a] ? b : a));
-    const skills = (Object.keys(SKILL_INFO) as SkillId[]).map((k) =>
-      `<span class="${k === (highlight ?? best) ? 'best' : ''}">${SKILL_INFO[k].short} <b>${c.skills[k]}</b></span>`).join('');
+    const best = (Object.keys(c.skills) as SkillId[]).reduce((a, b) => (effectiveSkill(c, b) > effectiveSkill(c, a) ? b : a));
+    const skills = (Object.keys(SKILL_INFO) as SkillId[]).map((k) => {
+      const eff = effectiveSkill(c, k);
+      const bonus = eff - c.skills[k];
+      return `<span class="${k === (highlight ?? best) ? 'best' : ''}">${SKILL_INFO[k].short} <b>${eff}</b>${bonus > 0 ? `<small style="color:var(--good)">(+${bonus})</small>` : ''}</span>`;
+    }).join('');
+    const maxHp = crewMaxHp(c);
     const hp = Math.round(c.health);
-    return `<b style="color:#${c.color.toString(16).padStart(6, '0')}">●</b> <b>${esc(c.name)}</b>
+    const pct = Math.min(100, Math.round((hp / maxHp) * 100));
+    const gearIcons = [c.gear.tool, c.gear.weapon, c.gear.suit]
+      .filter((x): x is NonNullable<typeof x> => !!x && !!GEAR_CATALOG[x.kind])
+      .map((x) => GEAR_CATALOG[x.kind].icon)
+      .join(' ');
+    return `<b style="color:${hex(c.color)}">●</b> <b>${esc(c.name)}</b><span class="lvl-chip">Lv ${c.level}</span>${gearIcons ? `<span class="gear-badges">${gearIcons}</span>` : ''}
       ${hp <= 0 ? '<span class="muted"> · knocked out</span>' : ''}
       <div class="skills">${skills}</div>
-      <div class="health" title="Health ${hp}"><i style="width:${hp}%;${hp < 40 ? 'background:var(--bad)' : ''}"></i></div>`;
+      <div class="health" title="Health ${hp}/${maxHp}"><i style="width:${pct}%;${pct < 40 ? 'background:var(--bad)' : ''}"></i></div>`;
   }
 
-  // ------------------------------------------------------------------ room
+  // ------------------------------------------------------------------ crew detail & gear inspector
+
+  private crewDetailPanel(s: StationState, c: CrewMember) {
+    const maxHp = crewMaxHp(c);
+    const hp = Math.round(c.health);
+    const needXp = xpForNextLevel(c.level + c.pendingLevelUps);
+    const xpPct = Math.min(100, Math.round((c.xp / needXp) * 100));
+    const roomsForSelect = s.rooms.filter((r) => slotsFor(r) > 0);
+    const opts = [`<option value="rest" ${c.roomId === null ? 'selected' : ''}>Resting (Command Deck)</option>`]
+      .concat(roomsForSelect.map((r) => {
+        const full = crewInRoom(s, r.id).length >= slotsFor(r) && c.roomId !== r.id;
+        const d = ROOM_TYPES[r.type];
+        return `<option value="${r.id}" ${c.roomId === r.id ? 'selected' : ''} ${full ? 'disabled' : ''}>${d.icon} ${d.label}${d.skill ? ` (${SKILL_INFO[d.skill].short})` : ''}${full ? ' · full' : ''}</option>`;
+      })).join('');
+
+    let html = `<div class="crew-head">${this.crewAvatarHtml(c)}
+      <div class="grow">
+        <div><b>${esc(c.name)}</b> <span class="lvl-chip">Level ${c.level}</span></div>
+        <div class="muted">HP ${hp}/${maxHp} · Combat ${crewFightDamage(c).toFixed(1)}/s · Repair ${crewRepairRate(c).toFixed(1)}/s${crewDefense(c) > 0 ? ` · Armor ${Math.round(crewDefense(c) * 100)}%` : ''}</div>
+        <div class="xp-bar"><i style="width:${xpPct}%"></i></div>
+        <div class="muted" style="font-size:11px">XP ${Math.floor(c.xp)} / ${needXp}</div>
+      </div></div>`;
+
+    if (c.pendingLevelUps > 0) {
+      html += `<p><button class="btn glow-gold" style="width:100%" data-act="levelup" data-crew="${c.id}">★ LEVEL UP TO LV ${c.level + c.pendingLevelUps}! (Full Heal + Scrap Bonus)</button></p>`;
+    }
+
+    html += `<div class="box">${this.crewLine(c)}
+      ${c.away ? '<div class="muted" style="margin-top:6px">🚀 Away on a ship mission</div>' : `<div style="margin-top:8px"><select data-act="assign-select" data-crew="${c.id}">${opts}</select></div>`}</div>`;
+
+    html += '<h3>Equipped Gear</h3><div class="slot-grid">';
+    const slots: [GearSlot, string, string][] = [
+      ['tool', '🔧', 'Tool'],
+      ['weapon', '⚡', 'Weapon'],
+      ['suit', '🦺', 'Suit'],
+    ];
+    for (const [slot, icon, label] of slots) {
+      const eq = c.gear[slot];
+      const bp = eq ? GEAR_CATALOG[eq.kind] : null;
+      const matches = s.inventory.filter((g) => GEAR_CATALOG[g.kind]?.slot === slot);
+      if (bp) {
+        const rar = RARITY_INFO[bp.rarity];
+        html += `<div class="gear-card" style="--rc:${rar.color}">
+          <div class="g-icon">${bp.icon}</div>
+          <div class="grow"><b>${esc(bp.label)}</b> <span class="rarity-tag">${rar.label}</span>
+            <div class="muted">${esc(bp.blurb)}</div></div>
+          <button class="btn small" data-act="unequip" data-crew="${c.id}" data-slot="${slot}" ${c.away ? 'disabled' : ''}>Remove</button>
+        </div>`;
+      } else {
+        html += `<div class="gear-card" style="--rc:#475569">
+          <div class="g-icon">${icon}</div>
+          <div class="grow"><b>Empty ${label} Slot</b><div class="muted">${matches.length ? 'Pick one from Locker below.' : 'Craft one in a Workshop!'}</div></div>
+        </div>`;
+      }
+      if (matches.length && !c.away) {
+        html += `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:-2px 0 6px 8px">${matches.map((m) => {
+          const mbp = GEAR_CATALOG[m.kind];
+          return `<button class="btn small primary" data-act="equip" data-crew="${c.id}" data-gear="${m.id}">Equip ${mbp.icon} ${esc(mbp.label)}</button>`;
+        }).join('')}</div>`;
+      }
+    }
+    html += '</div>';
+    return html;
+  }
+
+  // ------------------------------------------------------------------ room (including Workshop & Overdrive!)
 
   private roomPanel(s: StationState, room: Room) {
     const d = ROOM_TYPES[room.type];
     const workers = crewInRoom(s, room.id);
     const slots = slotsFor(room);
     let html = '';
+
+    // Ready-to-collect banner right at the top
+    if (room.type === 'workshop' && room.craft && room.craft.remaining <= 0) {
+      const bp = GEAR_CATALOG[room.craft.kind];
+      html += `<div class="box"><button class="btn glow-cyan" style="width:100%" data-act="collect-room" data-room="${room.id}">✨ Claim ${bp?.icon ?? '🛠'} ${esc(bp?.label ?? 'Gear')}!</button></div>`;
+    } else if (d.makes && room.harvestReady && !room.breach) {
+      const amt = Math.max(1, Math.round(room.harvest * HARVEST_COLLECT_BONUS));
+      html += `<div class="box"><button class="btn glow-gold" style="width:100%" data-act="collect-room" data-room="${room.id}">${RESOURCE_INFO[d.makes].icon} Collect +${amt} ${RESOURCE_INFO[d.makes].label} (+XP!)</button></div>`;
+    }
+
     if (room.breach) {
       const p = Math.round((1 - room.breach.hp / room.breach.maxHp) * 100);
       html += `<div class="box warn"><b>⚠ Hull breach!</b> Air is leaking out and this room has stopped working.
         <div class="meter"><i style="width:${p}%;background:var(--good)"></i></div>
-        <div class="muted">${workers.length ? `Crew are fixing it (${p}%). Engineers fix fastest.` : slots ? 'Put crew in this room to fix it, or patch it now.' : 'Nobody works here, so patch it with scrap.'}</div>
+        <div class="muted">${workers.length ? `Crew are fixing it (${p}%). Engineers with tools fix fastest.` : slots ? 'Put crew in this room to fix it, or patch it now.' : 'Nobody works here, so patch it with scrap.'}</div>
         <p><button class="btn primary" data-act="patch" data-room="${room.id}">Patch now (${PATCH_COST} 🔩)</button></p></div>`;
     }
     if (s.boarders?.roomId === room.id) {
@@ -288,31 +446,48 @@ export class GameUI {
       html += `<div class="box warn"><b>⚔ ${b.count} ${b.kind} in here!</b> This room has stopped working${fighters + g ? '' : ' and they are stealing supplies'}.
         <div class="meter"><i style="width:${p}%;background:var(--bad)"></i></div>
         <div class="muted">${fighters ? `${fighters} crew fighting here.` : 'Nobody is fighting here!'} ${g ? `${g} Security guards are helping.` : ''}
-        Add crew to this room (or drag them in) to fight. Engineers and pilots hit hardest. Hurt crew recover once the fight ends.</div></div>`;
+        Equip weapons in the Workshop and drag crew here to beat them for scrap & rare parts!</div></div>`;
     }
     html += `<p class="muted">${esc(d.blurb)}</p>`;
+
     if (d.makes) {
       const nb = sameTypeNeighbors(s, room);
-      const out = workerOutput(room, workers, nb);
+      const out = workerOutput(room, workers, nb, s.morale);
       const info = RESOURCE_INFO[d.makes];
       const noPower = d.power > 0 && s.resources.power <= 0 && workers.length > 0;
-      html += `<div class="box">Makes <b>${out.toFixed(2)}</b> ${info.icon} ${info.label} per second${d.skill ? ` · best skill: <b>${SKILL_INFO[d.skill].label}</b>` : ''}
-        ${nb ? `<div style="color:var(--good)">🔗 Linked with ${nb} matching room${nb > 1 ? 's' : ''} next door: +${Math.round(nb * NEIGHBOR_BONUS * 100)}%</div>` : '<div class="muted">Tip: build another one right next to it for a +20% link bonus.</div>'}
-        ${noPower ? '<div style="color:var(--bad)">⚡ No power! Build or staff a Solar Array.</div>' : ''}</div>`;
+      const riskPct = Math.round(room.rushRisk * 100);
+      const canRush = !room.breach && s.boarders?.roomId !== room.id && workers.some((w) => w.health > 0) && !noPower;
+      html += `<div class="box">Makes <b>${out.toFixed(2)}</b> ${info.icon} ${info.label}/s${d.skill ? ` · best skill: <b>${SKILL_INFO[d.skill].label}</b>` : ''}
+        ${nb ? `<div style="color:var(--good)">🔗 Merged with ${nb} matching room${nb > 1 ? 's' : ''}: +${Math.round(nb * NEIGHBOR_BONUS * 100)}%</div>` : '<div class="muted">Tip: build another one right next to it to merge into a wide room (+20%).</div>'}
+        ${noPower ? '<div style="color:var(--bad)">⚡ No power! Build or staff a Solar Array.</div>' : ''}
+        <div class="overdrive-row">
+          <span class="muted">Instant burst + XP (risk cools down over time)</span>
+          <button class="btn small ${canRush ? 'primary' : ''}" data-act="overdrive" data-room="${room.id}" ${canRush ? '' : 'disabled'}>⚡ Overdrive (${riskPct}% risk)</button>
+        </div></div>`;
     }
+
+    // Workshop crafting catalog!
+    if (room.type === 'workshop') {
+      html += this.workshopSection(s, room);
+    }
+
     if (room.type === 'command') {
       const resting = s.crew.filter((c) => c.roomId === null && !c.away);
-      html += `<h3>Resting crew (${resting.length})</h3>` + (resting.map((c) => `<div class="row"><div class="grow">${this.crewLine(c)}</div></div>`).join('') || '<p class="muted">Everyone is working!</p>');
-      html += `<p class="muted">The Command Deck sleeps 4. Build Crew Quarters for more beds, so survivors can join.</p>`;
+      html += `<h3>Resting crew (${resting.length})</h3>` + (resting.map((c) =>
+        `<div class="row"><div class="grow">${this.crewLine(c)}</div>
+          <button class="btn small" data-act="open-crew" data-crew="${c.id}">🎒 Gear</button></div>`).join('') || '<p class="muted">Everyone is working!</p>');
+      html += `<p class="muted">The Command Deck sleeps 6. Build Crew Quarters for more beds, so survivors can join.</p>`;
       return html;
     }
+
     if (slots > 0) {
       html += `<h3>Working here (${workers.length}/${slots})</h3>`;
       html += workers.map((c) => `<div class="row"><div class="grow">${this.crewLine(c, d.skill)}</div>
-        <button class="btn small" data-act="assign" data-crew="${c.id}" data-room="rest">Rest</button></div>`).join('') || '<p class="muted">Nobody yet.</p>';
+        <button class="btn small" data-act="open-crew" data-crew="${c.id}">🎒</button>
+        <button class="btn small" data-act="assign" data-crew="${c.id}" data-room="rest">Rest</button></div>`).join('') || '<p class="muted">Nobody yet — drag a crew member in or tap Add below.</p>';
       if (workers.length < slots) {
         const others = s.crew.filter((c) => c.roomId !== room.id && !c.away)
-          .sort((a, b) => (d.skill ? b.skills[d.skill] - a.skills[d.skill] : 0));
+          .sort((a, b) => (d.skill ? effectiveSkill(b, d.skill) - effectiveSkill(a, d.skill) : 0));
         html += `<h3 style="margin-top:10px">Add crew</h3>` + others.map((c) => {
           const where = c.roomId === null ? 'Resting' : ROOM_TYPES[roomById(s, c.roomId)!.type].label;
           return `<div class="row"><div class="grow">${this.crewLine(c, d.skill)}<div class="muted">Now: ${where}</div></div>
@@ -320,6 +495,7 @@ export class GameUI {
         }).join('');
       }
     }
+
     if (d.buildable) {
       html += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">';
       if (room.level < MAX_LEVEL) {
@@ -331,6 +507,49 @@ export class GameUI {
     return html;
   }
 
+  private workshopSection(s: StationState, room: Room): string {
+    let html = `<div class="parts-bar">
+      <span class="part-chip">🔩 Scrap: <b>${Math.floor(s.resources.scrap)}</b></span>` +
+      PART_ORDER.map((p) => `<span class="part-chip">${PART_INFO[p].icon} ${PART_INFO[p].label}: <b>${s.parts[p] ?? 0}</b></span>`).join('') +
+      '</div>';
+
+    if (room.craft) {
+      const bp = GEAR_CATALOG[room.craft.kind];
+      const pct = Math.min(100, Math.round((1 - room.craft.remaining / Math.max(1, room.craft.duration)) * 100));
+      const workers = crewInRoom(s, room.id).filter((c) => c.health > 0);
+      html += `<div class="box"><b>🛠 Crafting: ${bp?.icon ?? ''} ${esc(bp?.label ?? room.craft.kind)}</b>
+        <div class="meter"><i style="width:${pct}%;background:#2dd4bf"></i></div>
+        <div class="muted">${room.craft.remaining <= 0 ? 'Finished! Tap Claim above or tap the glowing Workshop.' : workers.length ? `About ${Math.ceil(room.craft.remaining)}s left (engineers craft faster).` : 'Paused — put crew in the Workshop to build it!'}</div>
+        ${room.craft.remaining > 0 ? `<p><button class="btn small danger" data-act="cancel-craft" data-room="${room.id}">Cancel & Refund</button></p>` : ''}
+      </div>`;
+      return html;
+    }
+
+    html += `<h3 style="margin-top:8px">Blueprints (Workshop Lv ${room.level})</h3>`;
+    html += GEAR_ORDER.map((kind) => {
+      const bp = GEAR_CATALOG[kind];
+      const rar = RARITY_INFO[bp.rarity];
+      const locked = room.level < bp.workshopLevel;
+      const hasScrap = s.resources.scrap >= bp.scrap;
+      const hasParts = Object.entries(bp.parts).every(([pid, need]) => (s.parts[pid as PartId] ?? 0) >= (need ?? 0));
+      const can = !locked && hasScrap && hasParts && !room.breach;
+      const costStr = [
+        `${bp.scrap} 🔩`,
+        ...Object.entries(bp.parts).map(([pid, n]) => `${n} ${PART_INFO[pid as PartId].icon}`),
+      ].join(' · ');
+      return `<div class="gear-card" style="--rc:${rar.color};${locked ? 'opacity:0.6' : ''}">
+        <div class="g-icon">${bp.icon}</div>
+        <div class="grow">
+          <b>${esc(bp.label)}</b> <span class="rarity-tag">${rar.label} ${bp.slot}</span>
+          <div class="muted">${esc(bp.blurb)}</div>
+          <div class="muted">${locked ? `🔒 Needs Workshop Lv ${bp.workshopLevel}` : `Cost: ${costStr}`}</div>
+        </div>
+        <button class="btn small ${can ? 'primary' : ''}" data-act="start-craft" data-room="${room.id}" data-gear="${bp.kind}" ${can ? '' : 'disabled'}>Craft</button>
+      </div>`;
+    }).join('');
+    return html;
+  }
+
   // ------------------------------------------------------------------ escape pods
 
   private podsPanel(s: StationState) {
@@ -338,8 +557,11 @@ export class GameUI {
     const free = beds(s) - s.crew.length;
     let html = `<p class="muted">Survivors are drifting by in escape pods. Take them aboard, or let them drift on. Free bunks: <b>${Math.max(0, free)}</b>.${free <= 0 ? ' Build Crew Quarters to make room.' : ''}</p>`;
     html += s.pods.map((p) => {
-      const loot = Object.entries(p.loot).map(([r, a]) => `${a} ${RESOURCE_INFO[r as keyof typeof RESOURCE_INFO].icon}`).join(', ');
-      return `<div class="box">${this.crewLine(p.survivor)}
+      const loot = [
+        ...Object.entries(p.loot).map(([r, a]) => `${a} ${RESOURCE_INFO[r as keyof typeof RESOURCE_INFO].icon}`),
+        ...Object.entries(p.parts ?? {}).map(([pid, a]) => `${a} ${PART_INFO[pid as PartId].icon}`),
+      ].join(', ');
+      return `<div class="box"><div class="crew-head">${this.crewAvatarHtml(p.survivor)}<div class="grow">${this.crewLine(p.survivor)}</div></div>
         <div class="muted">${loot ? `The pod also holds ${loot}. ` : ''}Drifts away in ${Math.ceil(p.remaining)}s.</div>
         <div style="display:flex;gap:8px;margin-top:8px">
           <button class="btn primary" data-act="pod-accept" data-pod="${p.id}" ${free <= 0 ? 'disabled' : ''}>Take aboard</button>
@@ -359,30 +581,40 @@ export class GameUI {
       return `<div class="box">🚀 <b>${esc(names)}</b> ${m.crewIds.length > 1 ? 'are' : 'is'} flying to the <b>${esc(def?.label ?? m.kind)}</b>.
         <div class="meter"><i style="width:${p}%"></i></div><div class="muted">Back in ${Math.ceil(m.remaining)} seconds.</div></div>`;
     }
-    const avail = s.crew.filter((c) => !c.away && c.health > 0).sort((a, b) => b.skills.pil - a.skills.pil);
-    // Keep only picks that are still available; default to the best pilot.
+    const avail = s.crew.filter((c) => !c.away && c.health > 0).sort((a, b) => effectiveSkill(b, 'pil') - effectiveSkill(a, 'pil'));
     this.shipCrew = this.shipCrew.filter((id) => avail.some((c) => c.id === id));
     if (this.shipCrew.length === 0 && avail[0]) this.shipCrew = [avail[0].id];
     const team = avail.filter((c) => this.shipCrew.includes(c.id));
     const n = Math.max(1, team.length);
-    const bestPil = Math.max(1, ...team.map((c) => c.skills.pil));
-    const mult = pilotMultiplier(bestPil) * cargoMultiplier(n);
-    let html = `<p class="muted">You have <b>${Math.floor(s.resources.fuel)}</b> 🛢 fuel. More crew carry more cargo but the ship gets heavier and burns more fuel. A good pilot (PIL) makes trouble less likely.</p>
+    const bestPil = Math.max(1, ...team.map((c) => effectiveSkill(c, 'pil')));
+    let safetyBonus = 0;
+    let lootBonus = 1;
+    for (const c of team) {
+      for (const bp of equippedBlueprints(c)) {
+        safetyBonus += bp.missionSafety ?? 0;
+        lootBonus += bp.missionLoot ?? 0;
+      }
+    }
+    const mult = pilotMultiplier(bestPil) * cargoMultiplier(n) * lootBonus;
+    let html = `<p class="muted">You have <b>${Math.floor(s.resources.fuel)}</b> 🛢 fuel. Missions bring back loot, XP, and rare <b>Workshop parts</b> (💾 🔋 💎). Equipped weapons lower danger!</p>
       <h3>1. Pick the crew (up to ${MAX_MISSION_CREW})</h3><div class="crewpick">` +
       avail.map((c) => {
         const on = this.shipCrew.includes(c.id);
-        return `<button class="btn small ${on ? 'on' : ''}" data-act="ship-crew" data-crew="${c.id}">${on ? '✔ ' : ''}${esc(c.name.split(' ')[0])} · PIL ${c.skills.pil}</button>`;
+        return `<button class="btn small ${on ? 'on' : ''}" data-act="ship-crew" data-crew="${c.id}">${on ? '✔ ' : ''}${esc(c.name.split(' ')[0])} · PIL ${effectiveSkill(c, 'pil')}</button>`;
       }).join('') + `</div>
-      <div class="box">Crew of ${n}: fuel ×${(1 + 0.5 * (n - 1)).toFixed(1)}, cargo ×${cargoMultiplier(n).toFixed(1)}. Best pilot: PIL ${bestPil}.</div>
+      <div class="box">Crew of ${n}: fuel ×${(1 + 0.5 * (n - 1)).toFixed(1)}, cargo ×${(cargoMultiplier(n) * lootBonus).toFixed(2)}. Best pilot: PIL ${bestPil}${safetyBonus > 0 ? ` · Weapons -${Math.round(safetyBonus * 100)}% danger` : ''}.</div>
       <h3>2. Pick where to go</h3>`;
     html += Object.entries(MISSIONS).map(([kind, d]) => {
       const fuel = missionFuel(d.fuel, n);
       const can = s.resources.fuel >= fuel && team.length > 0;
-      const loot = Object.entries(d.loot).map(([r, [a, b]]) => `${Math.round(a * mult)}-${Math.round(b * mult)} ${RESOURCE_INFO[r as keyof typeof RESOURCE_INFO].icon}`).join(', ');
-      const risk = Math.round(missionDanger(d.danger, bestPil) * 100);
+      const loot = [
+        ...Object.entries(d.loot).map(([r, [a, b]]) => `${Math.round(a * mult)}-${Math.round(b * mult)} ${RESOURCE_INFO[r as keyof typeof RESOURCE_INFO].icon}`),
+        ...Object.entries(d.partLoot ?? {}).map(([pid, [a, b]]) => `${a}-${b} ${PART_INFO[pid as PartId].icon}`),
+      ].join(', ');
+      const risk = Math.round(missionDanger(d.danger, bestPil, safetyBonus) * 100);
       return `<div class="row"><div class="icon">🪐</div><div class="grow"><b>${d.label}</b> <span class="muted">· ${d.distanceKm} km · ${d.seconds}s</span>
         <div class="muted">${esc(d.blurb)}</div>
-        <div class="muted">Brings back about: ${loot}</div>
+        <div class="muted">Brings back: ${loot}</div>
         <div class="muted" style="color:${risk >= 25 ? 'var(--bad)' : risk >= 10 ? 'var(--accent)' : 'var(--good)'}">Danger: ${risk}%</div></div>
         <button class="btn ${can ? 'primary' : ''}" data-act="launch" data-kind="${kind}" ${can ? '' : 'disabled'}>${fuel} 🛢</button></div>`;
     }).join('');
@@ -406,7 +638,6 @@ export class GameUI {
       return tabs + `<p class="muted">${n} of ${LAB_FACTS.length} unlocked. ${n < LAB_FACTS.length ? (hasLab ? `Next fact: ${progress}% (Research Lab data).` : 'Build a Research Lab to unlock more.') : 'You found them all!'}</p>` +
         LAB_FACTS.slice(0, n).map((f, i) => `<div class="fact"><b>#${i + 1}</b> ${esc(f.text)}</div>`).join('');
     }
-    // quiz
     const wait = Math.ceil(QUIZ_COOLDOWN_SECONDS - (s.lastTick - s.lastQuizAt) / 1000);
     if (!this.quiz) {
       return tabs + `<div class="box">Answer a space question to earn <b>${QUIZ_REWARD_SCRAP} 🔩 scrap</b>.</div>` +
@@ -447,15 +678,14 @@ export class GameUI {
       <button class="btn" data-act="rename">Save</button></div>
       <h3>Co-op</h3>${coop}
       <h3>How to play</h3>
-      <div class="muted"><p>Keep <b>oxygen, water, food and power</b> above zero or your crew get hurt. Tap a room to see it. Drag crew between rooms. Build a <b>Salvage Bay</b> early: scrap pays for everything. When a micrometeorite punches a hole, fix it fast: air leaks out! Fuel lets the ship fly missions for loot and survivors.</p></div>
+      <div class="muted"><p>Tap glowing rooms to collect bonus harvests and XP! Tap glowing golden crew members to level them up. Tap any crew member to equip tools, weapons & suits crafted in a <b>Workshop</b>. Drag crew between rooms, and tap the docked <b>Ship</b> to launch missions.</p></div>
       <h3>Station record</h3>
-      <div class="muted">Breaches sealed ${s.stats.breachesSealed} · Missions ${s.stats.missionsFlown} · Survivors rescued ${s.stats.survivorsRescued} · Quizzes right ${s.stats.quizzesCorrect}</div>
+      <div class="muted">Harvests ${s.stats.harvestsCollected} · Gear crafted ${s.stats.itemsCrafted} · Level-ups ${s.stats.crewLevelUps} · Breaches sealed ${s.stats.breachesSealed} · Missions ${s.stats.missionsFlown} · Survivors ${s.stats.survivorsRescued}</div>
       <p><button class="btn" data-act="mute">${isMuted() ? '🔇 Sound is off' : '🔊 Sound is on'}</button>
       <button class="btn" data-act="fit">Re-centre the view</button>
       <button class="btn danger" data-act="new-game">${this.confirmNewGame ? 'Tap again: erase and restart' : 'New station'}</button></p>`;
   }
 
-  /** "Game updates" box at the top of the Menu (Android app only). */
   private updatePanel() {
     const u = this.updater;
     if (!u.native) return '';
@@ -476,7 +706,6 @@ export class GameUI {
           <button class="btn small" data-act="upd-install">Download again</button>`; break;
       case 'error': body = `<p style="color:var(--bad)">${esc(u.error)}</p>`; break;
     }
-    // Ryan: there must ALWAYS be a way to check again, whatever happened before (e.g. a blocked install).
     const again = u.phase === 'checking' || u.phase === 'idle' ? '' : `<button class="btn small" data-act="upd-check">Check for updates</button>`;
     return `<h3>Game updates</h3><div class="box"><div class="muted">This phone has build ${u.currentBuild || '?'}.</div>${body}${again}</div>`;
   }
@@ -488,19 +717,18 @@ export class GameUI {
     el.className = `toast ${kind}`;
     el.textContent = msg;
     $('toasts').appendChild(el);
-    setTimeout(() => el.remove(), 4200);
+    setTimeout(() => el.remove(), 4000);
     while ($('toasts').children.length > 3) $('toasts').firstChild?.remove();
   }
 
-  /** A new log entry: show it, and sometimes a related space fact. */
   private announce(e: LogEntry) {
-    if (e.tag === 'start') return;
+    if (e.tag === 'start' || e.tag === 'pod-gone' || e.tag === 'harvest' || e.tag === 'equip') return;
     const bad = e.tag === 'breach' || e.tag === 'boarding' || e.tag === 'boarding-move' || e.tag === 'incoming';
-    const good = ['pod', 'pod-arrived', 'mission', 'sealed', 'repelled', 'welcome', 'rescue'].includes(e.tag);
-    if (e.tag === 'pod-gone') return; // quiet
+    const good = ['pod', 'pod-arrived', 'mission', 'sealed', 'repelled', 'welcome', 'rescue', 'levelup', 'level-ready', 'craft-ready', 'craft-done', 'overdrive'].includes(e.tag);
     const sound: Record<string, Parameters<typeof play>[0]> = {
       breach: 'alarm', boarding: 'alarm', incoming: 'alarm', 'mission-trouble': 'alarm', build: 'build', launch: 'launch',
       goal: 'goal', 'pod-arrived': 'tap', repelled: 'good', sealed: 'good', mission: 'good', pod: 'good', skill: 'good',
+      'craft-ready': 'craft', 'craft-done': 'craft', 'level-ready': 'good', levelup: 'levelup', overdrive: 'overdrive',
     };
     if (sound[e.tag]) play(sound[e.tag]);
     if (e.tag === 'mission-trouble') { this.toast(e.text, 'breach'); return; }
@@ -512,7 +740,6 @@ export class GameUI {
       if (f) this.showFact(f.text, 'New Station Log entry');
       return;
     }
-    // Space facts pop up now and then, not every time.
     if (Date.now() - this.lastFactAt > 90_000) {
       const f = factFor(e.tag);
       if (f) this.showFact(f.text, 'Did you know?');
@@ -539,7 +766,9 @@ export class GameUI {
       if (this.panel?.kind === kind) return this.close();
       if (kind === 'menu') return this.openMenu();
       if (this.pendingBuild) this.setBuild(null);
-      this.open(kind === 'log' ? { kind: 'log', tab: 'events' } : ({ kind } as Panel));
+      if (kind === 'log') this.open({ kind: 'log', tab: 'events' });
+      else if (kind === 'crew') this.open({ kind: 'crew', tab: 'roster' });
+      else this.open({ kind } as Panel);
       return;
     }
     const el = target.closest<HTMLElement>('[data-act]');
@@ -549,10 +778,42 @@ export class GameUI {
     switch (d.act) {
       case 'build': this.setBuild(d.type as RoomTypeId); break;
       case 'report': this.close(); this.reporter.open(); break;
+      case 'crewtab': this.panel = { kind: 'crew', tab: d.tab as 'roster' | 'locker' }; this.renderPanel(true); break;
+      case 'open-crew': this.open({ kind: 'crewDetail', crewId: Number(d.crew) }); break;
       case 'assign':
         st.dispatch({ type: 'assign', crewId: Number(d.crew), roomId: d.room === 'rest' ? null : Number(d.room) });
         break;
       case 'patch': st.dispatch({ type: 'patch', roomId: Number(d.room) }); break;
+      case 'collect-room':
+        if (st.dispatch({ type: 'collectRoom', roomId: Number(d.room) })) play('collect');
+        break;
+      case 'overdrive':
+        st.dispatch({ type: 'overdriveRoom', roomId: Number(d.room) });
+        break;
+      case 'levelup':
+        st.dispatch({ type: 'levelUpCrew', crewId: Number(d.crew) });
+        break;
+      case 'start-craft':
+        st.dispatch({ type: 'startCraft', roomId: Number(d.room), gearKind: d.gear! });
+        break;
+      case 'cancel-craft':
+        st.dispatch({ type: 'cancelCraft', roomId: Number(d.room) });
+        break;
+      case 'equip':
+        if (st.dispatch({ type: 'equipGear', crewId: Number(d.crew), gearId: Number(d.gear) })) play('equip');
+        break;
+      case 'unequip':
+        if (st.dispatch({ type: 'unequipGear', crewId: Number(d.crew), slot: d.slot as GearSlot })) play('equip');
+        break;
+      case 'locker-equip': {
+        const gearId = Number(d.gear);
+        const sel = document.getElementById(`eq-who-${gearId}`) as HTMLSelectElement | null;
+        if (sel && st.dispatch({ type: 'equipGear', crewId: Number(sel.value), gearId })) {
+          play('equip');
+          this.toast('Equipped gear!', 'good');
+        }
+        break;
+      }
       case 'upgrade': st.dispatch({ type: 'upgrade', roomId: Number(d.room) }); break;
       case 'demolish': {
         const id = Number(d.room);
@@ -620,7 +881,7 @@ export class GameUI {
     }
   }
 
-  /** The crew dropdown in the Crew panel. */
+  /** The crew dropdown in the Crew panel and Crew Detail card. */
   bindSelects() {
     document.body.addEventListener('change', (e) => {
       const el = e.target as HTMLSelectElement;

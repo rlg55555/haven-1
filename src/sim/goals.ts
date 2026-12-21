@@ -35,6 +35,10 @@ export const GOALS: Goal[] = [
   { text: 'Fight off 5 boarding parties', done: (s) => s.stats.boardersRepelled >= 5, reward: { scrap: 150 } },
   { text: 'Grow your crew to 16', done: (s) => s.crew.length >= 16, reward: { scrap: 150 } },
   { text: 'Expand the station to 20 rooms', done: (s) => s.rooms.length >= 20, reward: { scrap: 200 } },
+  // New goals appended at the end so existing saves keep their exact goal index!
+  { text: 'Build a Workshop and craft your first piece of gear', done: (s) => has(s, 'workshop') && s.stats.itemsCrafted >= 1, reward: { scrap: 120 } },
+  { text: 'Level up crew members 5 times', done: (s) => s.stats.crewLevelUps >= 5, reward: { scrap: 150 } },
+  { text: 'Collect 25 glowing room harvests', done: (s) => s.stats.harvestsCollected >= 25, reward: { scrap: 180, fuel: 30 } },
 ];
 
 export const currentGoal = (s: StationState): Goal | undefined => GOALS[s.goal];

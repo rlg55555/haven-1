@@ -10,12 +10,17 @@
  *   3. call `store.dispatch({ type: '...' })` from the UI
  */
 import {
-  GRID_COLS, GRID_ROWS, MAX_LEVEL, MAX_MISSION_CREW, MISSIONS, missionFuel, PATCH_COST, QUIZ_COOLDOWN_SECONDS, QUIZ_REWARD_SCRAP, ROOM_TYPES,
-  upgradeCost,
+  BREACH_HP, GEAR_CATALOG, GRID_COLS, GRID_ROWS, HARVEST_COLLECT_BONUS, MAX_LEVEL, MAX_MISSION_CREW,
+  MISSIONS, PART_INFO, PATCH_COST, QUIZ_COOLDOWN_SECONDS, QUIZ_REWARD_SCRAP, RESOURCE_INFO, ROOM_TYPES,
+  RUSH_RISK_STEP, SALVAGE_PART_CHANCE, harvestTarget, levelUpScrapReward, missionFuel, upgradeCost,
 } from './content';
-import { addLog, addRoom, beds, canBuildAt, cloneState, crewById, crewInRoom, roomById, slotsFor } from './state';
-import { clampResources } from './tick';
-import type { Action, ActionResult, StationState } from './types';
+import { chance, rand } from './rng';
+import {
+  addLog, addRoom, beds, canBuildAt, cloneState, crewById, crewInRoom, crewMaxHp, makeGear, roomById,
+  slotsFor,
+} from './state';
+import { awardCrewXp, clampResources } from './tick';
+import type { Action, ActionResult, PartId, StationState } from './types';
 
 const fail = (error: string): ActionResult => ({ ok: false, error });
 
@@ -55,6 +60,7 @@ export function applyAction(input: StationState, action: Action): ActionResult {
       if (!room) return fail('Room not found.');
       const def = ROOM_TYPES[room.type];
       if (!def.buildable) return fail("You can't remove the Command Deck!");
+      if (room.craft) return fail('Finish or cancel the Workshop craft first.');
       // Don't allow cutting the station in two.
       const rest = s.rooms.filter((r) => r.id !== room.id);
       if (!isConnected(rest)) return fail('Removing this room would cut the station in two.');
@@ -95,6 +101,163 @@ export function applyAction(input: StationState, action: Action): ActionResult {
       break;
     }
 
+    case 'collectRoom': {
+      const room = roomById(s, action.roomId);
+      if (!room) return fail('Room not found.');
+      // Workshop ready craft collection
+      if (room.type === 'workshop' && room.craft && room.craft.remaining <= 0) {
+        const bp = GEAR_CATALOG[room.craft.kind];
+        const item = makeGear(s, room.craft.kind);
+        s.inventory.push(item);
+        room.craft = null;
+        s.stats.itemsCrafted++;
+        s.morale = Math.min(100, Math.round((s.morale + 3) * 10) / 10);
+        for (const w of crewInRoom(s, room.id).filter((c) => c.health > 0)) awardCrewXp(s, t, w, 12);
+        addLog(s, t, `Collected ${bp?.icon ?? '🛠'} ${bp?.label ?? item.kind} from the Workshop! Equip it on a crew member.`, 'craft-done');
+        break;
+      }
+      const def = ROOM_TYPES[room.type];
+      if (!def.makes || !room.harvestReady) return fail('Nothing ready to collect in this room yet.');
+      const amount = Math.max(1, Math.round(room.harvest * HARVEST_COLLECT_BONUS));
+      res[def.makes] += amount;
+      room.harvest = 0;
+      room.harvestReady = false;
+      s.stats.harvestsCollected++;
+      s.morale = Math.min(100, Math.round((s.morale + 1.2) * 10) / 10);
+      let extraPart = '';
+      if (room.type === 'salvage' && chance(s, SALVAGE_PART_CHANCE)) {
+        const roll = rand(s);
+        const partId: PartId = roll < 0.55 ? 'chips' : roll < 0.9 ? 'cells' : 'alloys';
+        s.parts[partId] = (s.parts[partId] ?? 0) + 1;
+        extraPart = ` and 1 ${PART_INFO[partId].label}`;
+      }
+      for (const w of crewInRoom(s, room.id).filter((c) => c.health > 0)) awardCrewXp(s, t, w, 12);
+      addLog(s, t, `Collected +${amount} ${RESOURCE_INFO[def.makes].label}${extraPart} from ${def.label}.`, 'harvest');
+      break;
+    }
+
+    case 'overdriveRoom': {
+      const room = roomById(s, action.roomId);
+      if (!room) return fail('Room not found.');
+      const def = ROOM_TYPES[room.type];
+      if (!def.makes) return fail("This room can't be overdriven.");
+      if (room.breach) return fail('Seal the hull breach first.');
+      if (s.boarders?.roomId === room.id) return fail('Clear the boarders out first.');
+      const workers = crewInRoom(s, room.id).filter((c) => c.health > 0);
+      if (workers.length === 0) return fail('Put at least one healthy crew member in the room to run Overdrive.');
+      if (def.power > 0 && res.power <= 0) return fail('No power for Overdrive!');
+      const risk = room.rushRisk;
+      room.rushRisk = Math.min(0.85, Math.round((room.rushRisk + RUSH_RISK_STEP) * 100) / 100);
+      if (chance(s, risk)) {
+        const hp = Math.round(BREACH_HP * 0.65);
+        room.breach = { hp, maxHp: hp };
+        s.morale = Math.max(20, Math.round((s.morale - 3) * 10) / 10);
+        addLog(s, t, `Overdrive overloaded in ${def.label}! A hull breach opened — fix it fast!`, 'breach');
+      } else {
+        const amt = Math.max(2, Math.round(harvestTarget(room.type, room.level) * 1.25));
+        res[def.makes] += amt;
+        room.harvest = 0;
+        room.harvestReady = false;
+        s.stats.harvestsCollected++;
+        s.morale = Math.min(100, Math.round((s.morale + 2.5) * 10) / 10);
+        for (const w of workers) awardCrewXp(s, t, w, 18);
+        addLog(s, t, `Overdrive success in ${def.label}! +${amt} ${RESOURCE_INFO[def.makes].label} and bonus XP!`, 'overdrive');
+      }
+      break;
+    }
+
+    case 'levelUpCrew': {
+      const c = crewById(s, action.crewId);
+      if (!c) return fail('Crew member not found.');
+      if (c.pendingLevelUps <= 0) return fail(`${c.name} is not ready to level up yet.`);
+      // Claim all stacked pending level-ups in one clean tap!
+      const gained = c.pendingLevelUps;
+      let scrapBonus = 0;
+      for (let i = 0; i < gained; i++) {
+        c.level++;
+        scrapBonus += levelUpScrapReward(c.level);
+      }
+      c.pendingLevelUps = 0;
+      c.health = crewMaxHp(c); // full heal on level up!
+      res.scrap += scrapBonus;
+      s.stats.crewLevelUps += gained;
+      s.morale = Math.min(100, Math.round((s.morale + 3 * gained) * 10) / 10);
+      addLog(s, t, `${c.name} reached Level ${c.level}! Full health and +${scrapBonus} scrap bonus.`, 'levelup');
+      break;
+    }
+
+    case 'startCraft': {
+      const room = roomById(s, action.roomId);
+      if (!room || room.type !== 'workshop') return fail('Build a Workshop first.');
+      if (room.breach) return fail('Seal the Workshop breach before crafting.');
+      if (room.craft) return fail('This Workshop is already busy.');
+      const bp = GEAR_CATALOG[action.gearKind];
+      if (!bp) return fail('Unknown blueprint.');
+      if (room.level < bp.workshopLevel) return fail(`Upgrade this Workshop to Level ${bp.workshopLevel} to craft ${bp.label}.`);
+      if (res.scrap < bp.scrap) return fail(`Need ${bp.scrap} scrap (you have ${Math.floor(res.scrap)}).`);
+      for (const [partId, need] of Object.entries(bp.parts) as [PartId, number][]) {
+        if ((s.parts[partId] ?? 0) < need) {
+          return fail(`Need ${need} ${PART_INFO[partId].label} (you have ${s.parts[partId] ?? 0}).`);
+        }
+      }
+      res.scrap -= bp.scrap;
+      for (const [partId, need] of Object.entries(bp.parts) as [PartId, number][]) {
+        s.parts[partId] -= need;
+      }
+      room.craft = { kind: bp.kind, remaining: bp.craftSeconds, duration: bp.craftSeconds };
+      addLog(s, t, `Workshop started crafting ${bp.label}.`, 'build');
+      break;
+    }
+
+    case 'cancelCraft': {
+      const room = roomById(s, action.roomId);
+      if (!room || room.type !== 'workshop' || !room.craft) return fail('Nothing is crafting here.');
+      if (room.craft.remaining <= 0) return fail('It is already finished — tap to collect it!');
+      const bp = GEAR_CATALOG[room.craft.kind];
+      if (bp) {
+        res.scrap += bp.scrap;
+        for (const [partId, amt] of Object.entries(bp.parts) as [PartId, number][]) {
+          s.parts[partId] = (s.parts[partId] ?? 0) + amt;
+        }
+      }
+      room.craft = null;
+      addLog(s, t, 'Cancelled Workshop craft and refunded materials.', 'info');
+      break;
+    }
+
+    case 'equipGear': {
+      const c = crewById(s, action.crewId);
+      if (!c) return fail('Crew member not found.');
+      if (c.away) return fail(`${c.name} is away on the ship.`);
+      const idx = s.inventory.findIndex((g) => g.id === action.gearId);
+      if (idx < 0) return fail('Item not found in Locker.');
+      const item = s.inventory[idx];
+      const bp = GEAR_CATALOG[item.kind];
+      if (!bp) return fail('Unknown gear item.');
+      const oldMax = crewMaxHp(c);
+      const prev = c.gear[bp.slot];
+      s.inventory.splice(idx, 1);
+      if (prev) s.inventory.push(prev);
+      c.gear[bp.slot] = item;
+      const newMax = crewMaxHp(c);
+      if (newMax > oldMax && c.health > 0) c.health = Math.min(newMax, c.health + (newMax - oldMax));
+      else c.health = Math.min(newMax, c.health);
+      addLog(s, t, `${c.name} equipped ${bp.label}.`, 'equip');
+      break;
+    }
+
+    case 'unequipGear': {
+      const c = crewById(s, action.crewId);
+      if (!c) return fail('Crew member not found.');
+      if (c.away) return fail(`${c.name} is away on the ship.`);
+      const prev = c.gear[action.slot];
+      if (!prev) return fail('Nothing equipped in that slot.');
+      c.gear[action.slot] = null;
+      s.inventory.push(prev);
+      c.health = Math.min(crewMaxHp(c), c.health);
+      break;
+    }
+
     case 'launchMission': {
       const def = MISSIONS[action.kind];
       if (!def) return fail('Unknown mission.');
@@ -122,7 +285,15 @@ export function applyAction(input: StationState, action: Action): ActionResult {
       s.crew.push({ ...pod.survivor, roomId: null, away: false });
       s.stats.survivorsRescued++;
       for (const [r, amt] of Object.entries(pod.loot)) res[r as keyof typeof res] += amt ?? 0;
-      const lootText = Object.entries(pod.loot).map(([r, a]) => `${a} ${r}`).join(', ');
+      const gotParts: string[] = [];
+      for (const [pId, amt] of Object.entries(pod.parts ?? {}) as [PartId, number][]) {
+        s.parts[pId] = (s.parts[pId] ?? 0) + amt;
+        gotParts.push(`${amt} ${PART_INFO[pId].label}`);
+      }
+      const lootText = [
+        ...Object.entries(pod.loot).map(([r, a]) => `${a} ${r}`),
+        ...gotParts,
+      ].join(', ');
       addLog(s, t, `${pod.survivor.name} joined the crew!${lootText ? ` The pod also had ${lootText}.` : ''}`, 'pod');
       if (pod.stowaway && !s.boarders) {
         const cmd = s.rooms.find((r) => r.type === 'command')!;

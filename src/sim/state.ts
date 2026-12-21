@@ -1,19 +1,24 @@
 /**
  * state.ts — creating a new station, loading old saves, and small helpers
- * that answer questions about a station ("how many beds?", "what's at this spot?").
+ * that answer questions about a station ("how many beds?", "what's at this spot?",
+ * "how strong is this crew member with their gear?").
  *
  * Nothing in here changes the station except newStation(), migrate(),
- * addLog() and makeCrew().
+ * addLog(), makeCrew(), makeGear(), and grantXp().
  */
 import {
-  BASE_CAPS, COMMAND_BEDS, COMMAND_POS, FIRST_NAMES, LAST_NAMES, QUARTERS_BEDS, RESOURCE_ORDER,
-  ROOM_TYPES, STORAGE_PER_LEVEL, SUIT_COLORS, workerSlots,
+  ACC_STYLE_COUNT, BASE_CAPS, BASE_RUSH_RISK, COMMAND_BEDS, COMMAND_POS, FACE_STYLE_COUNT, FIRST_NAMES,
+  GEAR_CATALOG, HAIR_COLORS, HAIR_STYLE_COUNT, LAST_NAMES, MAX_CREW_LEVEL, PART_ORDER, QUARTERS_BEDS,
+  RESOURCE_ORDER, ROOM_TYPES, SKIN_TONES, STORAGE_PER_LEVEL, SUIT_COLORS, fightDamage, harvestTarget,
+  repairRate, workerSlots, xpForNextLevel, type GearBlueprint,
 } from './content';
 import { pick, randInt } from './rng';
-import type { CrewMember, LogEntry, Resources, Room, RoomTypeId, StationState } from './types';
+import type {
+  CrewLook, CrewMember, GearItem, LogEntry, Resources, Room, RoomTypeId, SkillId, StationState,
+} from './types';
 
 /** Current save format version. */
-export const SAVE_VERSION = 2;
+export const SAVE_VERSION = 3;
 
 /** A fresh station, ready to play. `now` is the current time in ms. */
 export function newStation(now: number, seed: number, name = 'Haven-1'): StationState {
@@ -25,6 +30,9 @@ export function newStation(now: number, seed: number, name = 'Haven-1'): Station
     lastTick: t,
     seed: seed | 0,
     resources: { power: 60, oxygen: 80, water: 80, food: 80, scrap: 60, fuel: 20, data: 0 },
+    parts: { chips: 2, cells: 1, alloys: 0 },
+    inventory: [],
+    morale: 78,
     rooms: [],
     crew: [],
     mission: null,
@@ -38,7 +46,17 @@ export function newStation(now: number, seed: number, name = 'Haven-1'): Station
     lastQuizAt: 0,
     nextRoomId: 1,
     nextCrewId: 1,
-    stats: { breachesSealed: 0, missionsFlown: 0, survivorsRescued: 0, quizzesCorrect: 0, boardersRepelled: 0 },
+    nextGearId: 1,
+    stats: {
+      breachesSealed: 0,
+      missionsFlown: 0,
+      survivorsRescued: 0,
+      quizzesCorrect: 0,
+      boardersRepelled: 0,
+      harvestsCollected: 0,
+      itemsCrafted: 0,
+      crewLevelUps: 0,
+    },
   };
   // Starter layout: Command Deck next to the ship, with four rooms in a row.
   const { col, row } = COMMAND_POS;
@@ -47,6 +65,12 @@ export function newStation(now: number, seed: number, name = 'Haven-1'): Station
   const life = addRoom(s, 'lifesupport', col + 2, row);
   const water = addRoom(s, 'water', col + 1, row + 1);
   const hydro = addRoom(s, 'hydro', col + 2, row + 1);
+
+  // Give starter rooms a light 25% head start so the opening minutes feel calm and unhurried.
+  for (const r of [solar, life, water, hydro]) {
+    r.harvest = Math.round(harvestTarget(r.type, r.level) * 0.25 * 100) / 100;
+  }
+
   // Four starting crew, one in each working room.
   for (const room of [solar, life, water, hydro]) {
     const c = makeCrew(s);
@@ -56,15 +80,56 @@ export function newStation(now: number, seed: number, name = 'Haven-1'): Station
     if (skill) c.skills[skill] = Math.max(c.skills[skill], 5);
     s.crew.push(c);
   }
+  // Starter locker gear so players can try equipping right away.
+  s.inventory.push(makeGear(s, 'wrench'), makeGear(s, 'baton'));
+
   addLog(s, t, 'The bombs fell. Earth is gone. Haven-1 is all that is left. Keep everyone alive.', 'start');
   return s;
 }
 
 /** Adds a room at a spot (no checks; actions.ts does the checking). */
 export function addRoom(s: StationState, type: RoomTypeId, col: number, row: number): Room {
-  const room: Room = { id: s.nextRoomId++, type, col, row, level: 1, breach: null };
+  const room: Room = {
+    id: s.nextRoomId++,
+    type,
+    col,
+    row,
+    level: 1,
+    breach: null,
+    harvest: 0,
+    harvestReady: false,
+    rushRisk: BASE_RUSH_RISK,
+    craft: null,
+  };
   s.rooms.push(room);
   return room;
+}
+
+/** Creates a new gear item with a unique id. */
+export function makeGear(s: StationState, kind: string): GearItem {
+  return { id: s.nextGearId++, kind };
+}
+
+/** Generates a random distinct look for a crew member. */
+export function makeLook(s: StationState): CrewLook {
+  return {
+    skin: randInt(s, 0, SKIN_TONES.length - 1),
+    hair: randInt(s, 0, HAIR_STYLE_COUNT - 1),
+    hairColor: randInt(s, 0, HAIR_COLORS.length - 1),
+    face: randInt(s, 0, FACE_STYLE_COUNT - 1),
+    acc: randInt(s, 0, ACC_STYLE_COUNT - 1),
+  };
+}
+
+/** Deterministic fallback look when migrating an old save without rolling the RNG. */
+function fallbackLook(id: number): CrewLook {
+  return {
+    skin: id % SKIN_TONES.length,
+    hair: (id * 3) % HAIR_STYLE_COUNT,
+    hairColor: (id * 5) % HAIR_COLORS.length,
+    face: id % FACE_STYLE_COUNT,
+    acc: (id * 2) % ACC_STYLE_COUNT,
+  };
 }
 
 /** Makes a new random crew member (not yet added to the station). */
@@ -82,7 +147,29 @@ export function makeCrew(s: StationState): CrewMember {
     away: false,
     train: 0,
     color: pick(s, SUIT_COLORS),
+    level: 1,
+    xp: 0,
+    pendingLevelUps: 0,
+    look: makeLook(s),
+    gear: { tool: null, weapon: null, suit: null },
   };
+}
+
+/** Gives XP to a crew member. When they cross the threshold, they light up ready for tap-to-level-up! */
+export function grantXp(c: CrewMember, amount: number): boolean {
+  if (amount <= 0) return false;
+  const effectiveLevel = c.level + c.pendingLevelUps;
+  if (effectiveLevel >= MAX_CREW_LEVEL) return false;
+  c.xp = Math.round((c.xp + amount) * 100) / 100;
+  let gained = false;
+  while (c.level + c.pendingLevelUps < MAX_CREW_LEVEL) {
+    const need = xpForNextLevel(c.level + c.pendingLevelUps);
+    if (c.xp < need) break;
+    c.xp = Math.round((c.xp - need) * 100) / 100;
+    c.pendingLevelUps++;
+    gained = true;
+  }
+  return gained;
 }
 
 /** Adds a line to the station's event log (keeps the newest 40). */
@@ -102,11 +189,17 @@ export function migrate(raw: unknown): StationState {
     if (s[k] === undefined || (s[k] === null && base[k] !== null)) (s as any)[k] = (base as any)[k];
   }
   for (const r of RESOURCE_ORDER) if (typeof s.resources[r] !== 'number') s.resources[r] = 0;
+  if (!s.parts || typeof s.parts !== 'object') s.parts = { chips: 2, cells: 1, alloys: 0 };
+  for (const p of PART_ORDER) if (typeof s.parts[p] !== 'number') s.parts[p] = 0;
+  if (!Array.isArray(s.inventory)) s.inventory = [];
+  if (typeof s.morale !== 'number') s.morale = 78;
+  if (typeof s.nextGearId !== 'number') s.nextGearId = 1;
   s.stats = { ...base.stats, ...s.stats };
   if (s.boarders === undefined) s.boarders = null;
   if (s.incoming === undefined) s.incoming = null;
   if (!Array.isArray(s.pods)) s.pods = [];
   if (typeof s.calmUntil !== 'number') s.calmUntil = 0;
+
   // Version 1 let raids happen while nobody was playing. One-time rescue for those stations.
   if ((s.v ?? 1) < 2) {
     s.boarders = null;
@@ -115,7 +208,36 @@ export function migrate(raw: unknown): StationState {
     for (const r of ['oxygen', 'water', 'food', 'power'] as const) s.resources[r] = Math.max(s.resources[r], c[r] * 0.6);
     addLog(s, s.lastTick, 'Rescue crews patched everyone up and restocked the station. Raids no longer happen while nobody is playing.', 'rescue');
   }
-  for (const c of s.crew) if (typeof c.train !== 'number') c.train = 0;
+
+  // Version 3: harvests, crafting, crew levels, looks, and gear.
+  for (const room of s.rooms) {
+    if (typeof room.harvest !== 'number') room.harvest = 0;
+    if (typeof room.harvestReady !== 'boolean') room.harvestReady = false;
+    if (typeof room.rushRisk !== 'number') room.rushRisk = BASE_RUSH_RISK;
+    if (room.craft === undefined) room.craft = null;
+  }
+  for (const c of s.crew) {
+    if (typeof c.train !== 'number') c.train = 0;
+    if (typeof c.level !== 'number' || c.level < 1) c.level = 1;
+    if (typeof c.xp !== 'number') c.xp = 0;
+    if (typeof c.pendingLevelUps !== 'number') c.pendingLevelUps = 0;
+    if (!c.look || typeof c.look !== 'object') c.look = fallbackLook(c.id);
+    if (!c.gear || typeof c.gear !== 'object') c.gear = { tool: null, weapon: null, suit: null };
+    if (c.gear.tool === undefined) c.gear.tool = null;
+    if (c.gear.weapon === undefined) c.gear.weapon = null;
+    if (c.gear.suit === undefined) c.gear.suit = null;
+  }
+  for (const pod of s.pods) {
+    if (!pod.survivor.look) pod.survivor.look = fallbackLook(pod.survivor.id);
+    if (!pod.survivor.gear) pod.survivor.gear = { tool: null, weapon: null, suit: null };
+    if (typeof pod.survivor.level !== 'number') pod.survivor.level = 1;
+    if (typeof pod.survivor.xp !== 'number') pod.survivor.xp = 0;
+    if (typeof pod.survivor.pendingLevelUps !== 'number') pod.survivor.pendingLevelUps = 0;
+  }
+  if ((s.v ?? 1) < 3 && s.inventory.length === 0) {
+    s.inventory.push(makeGear(s, 'wrench'), makeGear(s, 'baton'));
+  }
+
   // Old saves had one pilot (crewId); now a team (crewIds).
   if (s.mission && !Array.isArray(s.mission.crewIds)) s.mission.crewIds = [(s.mission as any).crewId].filter((x) => typeof x === 'number');
   s.v = SAVE_VERSION;
@@ -123,7 +245,7 @@ export function migrate(raw: unknown): StationState {
 }
 
 // ---------------------------------------------------------------------------
-// Read-only helpers
+// Read-only helpers (including gear & level stat calculations)
 // ---------------------------------------------------------------------------
 
 export function roomAt(s: StationState, col: number, row: number): Room | undefined {
@@ -136,6 +258,64 @@ export function roomById(s: StationState, id: number | null): Room | undefined {
 
 export function crewById(s: StationState, id: number): CrewMember | undefined {
   return s.crew.find((c) => c.id === id);
+}
+
+/** All equipped gear blueprints on a crew member. */
+export function equippedBlueprints(c: CrewMember): GearBlueprint[] {
+  const out: GearBlueprint[] = [];
+  for (const item of [c.gear?.tool, c.gear?.weapon, c.gear?.suit]) {
+    if (item && GEAR_CATALOG[item.kind]) out.push(GEAR_CATALOG[item.kind]);
+  }
+  return out;
+}
+
+/** Crew member's effective skill including equipped tools/suits. */
+export function effectiveSkill(c: CrewMember, skill: SkillId): number {
+  let bonus = 0;
+  for (const bp of equippedBlueprints(c)) bonus += bp.skillBonus?.[skill] ?? 0;
+  return c.skills[skill] + bonus;
+}
+
+/** Crew member's max health (base 100 + level bonus + equipped suit). */
+export function crewMaxHp(c: CrewMember): number {
+  let hp = 100 + ((c.level ?? 1) - 1) * 5;
+  for (const bp of equippedBlueprints(c)) hp += bp.hpBonus ?? 0;
+  return hp;
+}
+
+/** Production multiplier from a crew member's level and equipped gear. */
+export function crewWorkBonus(c: CrewMember): number {
+  let mult = 1 + ((c.level ?? 1) - 1) * 0.02;
+  for (const bp of equippedBlueprints(c)) mult += bp.workBonus ?? 0;
+  return mult;
+}
+
+/** Repair speed per second including level and equipped tool. */
+export function crewRepairRate(c: CrewMember): number {
+  let bonus = 0;
+  for (const bp of equippedBlueprints(c)) bonus += bp.repairBonus ?? 0;
+  return repairRate(effectiveSkill(c, 'eng')) * (1 + bonus);
+}
+
+/** Combat damage per second including weapon, skills, and level. */
+export function crewFightDamage(c: CrewMember): number {
+  let weaponDmg = 0;
+  for (const bp of equippedBlueprints(c)) weaponDmg += bp.damageBonus ?? 0;
+  const base = fightDamage(effectiveSkill(c, 'eng'), effectiveSkill(c, 'pil')) + weaponDmg;
+  return base * (1 + ((c.level ?? 1) - 1) * 0.03);
+}
+
+/** Fraction of incoming damage blocked by equipped armor (0..0.5). */
+export function crewDefense(c: CrewMember): number {
+  let def = 0;
+  for (const bp of equippedBlueprints(c)) def += bp.defense ?? 0;
+  return Math.min(0.5, def);
+}
+
+/** Station morale multiplier: happy crew (75..100) get up to +12% speed. */
+export function moraleMultiplier(morale: number): number {
+  if (morale >= 60) return 1 + ((morale - 60) / 40) * 0.12;
+  return 0.88 + (morale / 60) * 0.12;
 }
 
 /** Crew currently working in a room (not away on a mission). */

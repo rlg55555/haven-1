@@ -49,7 +49,7 @@ Every time new code lands on the `main` branch, GitHub builds the Android app by
 (the **Actions** tab shows progress, about 5 to 10 minutes). The finished app appears on the
 repository's **Releases** page as `Haven-1-build-N.apk`.
 
-1. On the Pixel, open Chrome and sign in to GitHub (the repository is private).
+1. On the phone, open Chrome (the repository is public, so no sign-in is needed).
 2. Open the repository's **Releases** page and tap the newest `.apk`.
 3. Open the download and tap **Install** (allow "install unknown apps" for Chrome the first time).
 4. New builds install over the old one, and the station is kept.

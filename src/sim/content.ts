@@ -191,20 +191,30 @@ export const ROOM_TYPES: Record<RoomTypeId, RoomType> = {
     color: 0xf43f5e, glowColor: 0xff6b81, wallColor: 0x30121a, floorColor: 0x4a1f2b, harvestBatch: 0,
     icon: '🛡', buildable: true, workers: 2,
   },
+  lift: {
+    label: 'Transit Lift',
+    blurb: 'Glowing glass elevator shaft connecting decks vertically. Crew ride lifts smoothly between floors!',
+    cost: 20, makes: null, rate: 0, skill: null, power: 0,
+    color: 0x38bdf8, glowColor: 0x7fdbff, wallColor: 0x0f2035, floorColor: 0x1e3a5f, harvestBatch: 0,
+    icon: '🛗', buildable: true, workers: 0,
+  },
 };
 
 /** Order rooms appear in the build menu. */
 export const BUILD_ORDER: RoomTypeId[] = [
-  'solar', 'lifesupport', 'water', 'hydro', 'salvage', 'workshop', 'storage', 'quarters', 'refinery', 'security', 'lab',
+  'solar', 'lifesupport', 'water', 'hydro', 'salvage', 'lift', 'workshop', 'storage', 'quarters', 'refinery', 'security', 'lab',
 ];
 
 export const MAX_LEVEL = 3;
+export const MAX_ROOM_WIDTH = 3;
+/** Efficiency multiplier for merged wide chambers (1-wide = 1x, 2-wide = 1.15x, 3-wide = 1.3x). */
+export const mergedOutputMultiplier = (width: number) => (width >= 3 ? 1.3 : width === 2 ? 1.15 : 1);
 /** Production multiplier per room level: level 1 = x1, 2 = x1.5, 3 = x2. */
 export const levelMultiplier = (level: number) => 1 + 0.5 * (level - 1);
-/** Scrap to upgrade FROM this level to the next. */
-export const upgradeCost = (base: number, level: number) => Math.round(base * (level === 1 ? 1.5 : 2.5));
-/** Crew slots: level 1 = base, each level adds one. */
-export const workerSlots = (base: number, level: number) => (base === 0 ? 0 : base + (level - 1));
+/** Scrap to upgrade FROM this level to the next (scales with merged width). */
+export const upgradeCost = (base: number, level: number, width = 1) => Math.round(base * (level === 1 ? 1.5 : 2.5) * width);
+/** Crew slots: level 1 = base, each level adds one (multiplied by merged width: up to 6 at Lv1 3-wide!). */
+export const workerSlots = (base: number, level: number, width = 1) => (base === 0 ? 0 : (base + (level - 1)) * width);
 /** Rooms of the same type side by side work together: +20% output for each matching neighbour. */
 export const NEIGHBOR_BONUS = 0.2;
 /** Training: seconds of work per current skill point to gain +1 (skill 5 -> 6 takes 5 x 60s = 5 minutes). */
@@ -217,9 +227,11 @@ export const skillMultiplier = (skill: number) => 0.6 + skill * 0.08;
 // Tap-to-collect Harvests, Overdrive & Crew Levelling
 // ---------------------------------------------------------------------------
 
-/** Harvest batch target for a room (higher level = bigger juicy payout per tap, NOT faster click spam!). */
-export const harvestTarget = (type: RoomTypeId, level: number) =>
-  Math.round(ROOM_TYPES[type].harvestBatch * (1 + 0.65 * (level - 1)));
+/** Harvest batch target for a room (higher level & wider merged rooms give huge juicy payouts per tap!). */
+export const harvestTarget = (type: RoomTypeId, level: number, width = 1) => {
+  const widthScale = width >= 3 ? 3.5 : width === 2 ? 2.2 : 1;
+  return Math.round(ROOM_TYPES[type].harvestBatch * (1 + 0.65 * (level - 1)) * widthScale);
+};
 
 /** Base time in seconds for a working room to fill a glowing harvest batch (~4 minutes). */
 export const HARVEST_CYCLE_SECONDS = 240;

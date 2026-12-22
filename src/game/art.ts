@@ -16,13 +16,30 @@ export function shade(c: number, f: number): number {
   return (r << 16) | (g << 8) | b;
 }
 
-/** Deterministic 1..8 index mapping each crew member to a Nano Banana character sprite & portrait. */
-export function crewArtIndex(c: Pick<CrewMember, 'id'>): number {
-  return ((Math.max(1, c.id) - 1) % 8) + 1;
+const MALE_FIRST_NAMES = new Set([
+  'Bo', 'Dev', 'Eli', 'Gus', 'Ivo', 'Jax', 'Leo', 'Nico', 'Rex', 'Sol', 'Uri', 'Zed',
+]);
+const FEMALE_FIRST_NAMES = new Set([
+  'Ada', 'Cass', 'Hana', 'Kira', 'Mira', 'Oona', 'Tess', 'Vera', 'Yuki',
+]);
+
+/**
+ * Deterministic 1..12 index mapping each crew member to a rig & portrait:
+ * 01..08 = female Nano Banana rigs, 09..12 = male articulated rigs!
+ * Matches male names to male sprites and female names to female sprites (unisex alternates cleanly).
+ */
+export function crewArtIndex(c: Pick<CrewMember, 'id' | 'name'>): number {
+  const first = (c.name ?? '').split(' ')[0];
+  let isMale = false;
+  if (MALE_FIRST_NAMES.has(first)) isMale = true;
+  else if (FEMALE_FIRST_NAMES.has(first)) isMale = false;
+  else isMale = c.id % 2 === 1;
+  if (isMale) return 9 + (Math.max(0, c.id - 1) % 4); // 9..12
+  return 1 + (Math.max(0, c.id - 1) % 8);            // 1..8
 }
 
-/** Path to a crew member's Nano Banana portrait (for HTML Crew Cards & Escape Pods). */
-export function crewPortraitUrl(c: Pick<CrewMember, 'id'>): string {
+/** Path to a crew member's portrait (for HTML Crew Cards, Roster & Escape Pods). */
+export function crewPortraitUrl(c: Pick<CrewMember, 'id' | 'name'>): string {
   const n = String(crewArtIndex(c)).padStart(2, '0');
   return `./art/crew/portrait-crew-${n}.png`;
 }
@@ -82,63 +99,64 @@ export function drawStationHull(
   const pad = 12;
   const blink = Math.sin(timeSec * 3.2) > 0.25;
 
-  // 1. Exterior hull backing plates around every room (creates one cohesive orbital station shell!)
+  // 1. Exterior hull backing plates around every occupied cell (handles 1x, 2x, 3x merged rooms & lifts!)
   for (const r of s.rooms) {
-    const x = cellX(r.col), y = cellY(r.row);
-    const hasTop = !!roomAt(s, r.col, r.row - 1);
-    const hasBot = !!roomAt(s, r.col, r.row + 1);
-    const hasLeft = !!roomAt(s, r.col - 1, r.row);
-    const hasRight = !!roomAt(s, r.col + 1, r.row);
+    const span = r.width ?? 1;
+    for (let dx = 0; dx < span; dx++) {
+      const col = r.col + dx;
+      const x = cellX(col), y = cellY(r.row);
+      const hasTop = !!roomAt(s, col, r.row - 1);
+      const hasBot = !!roomAt(s, col, r.row + 1);
+      const hasLeft = !!roomAt(s, col - 1, r.row);
+      const hasRight = !!roomAt(s, col + 1, r.row);
 
-    // Outer armored silhouette
-    g.fillStyle(0x0b101d, 1);
-    g.fillRoundedRect(
-      x - (hasLeft ? 2 : pad),
-      y - (hasTop ? 2 : pad),
-      roomW + (hasLeft ? 2 : pad) + (hasRight ? 2 : pad),
-      roomH + (hasTop ? 2 : pad) + (hasBot ? 2 : pad),
-      8,
-    );
-    // Steel rim highlight on exposed outer edges
-    g.lineStyle(2, 0x334155, 0.9);
-    if (!hasTop) {
-      g.lineBetween(x - (hasLeft ? 0 : pad - 3), y - pad + 1, x + roomW + (hasRight ? 0 : pad - 3), y - pad + 1);
-      // Exterior hull roof ribs
-      g.fillStyle(0x1e293b, 1).fillRect(x + 18, y - pad - 4, roomW - 36, 5);
-    }
-    if (!hasBot) {
-      g.lineBetween(x - (hasLeft ? 0 : pad - 3), y + roomH + pad - 1, x + roomW + (hasRight ? 0 : pad - 3), y + roomH + pad - 1);
-      // Under-hull thruster/radiator keel
-      g.fillStyle(0x162033, 1).fillRect(x + 26, y + roomH + pad - 1, roomW - 52, 5);
-    }
-    if (!hasLeft) {
-      g.lineBetween(x - pad + 1, y - (hasTop ? 0 : pad - 3), x - pad + 1, y + roomH + (hasBot ? 0 : pad - 3));
-    }
-    if (!hasRight) {
-      g.lineBetween(x + roomW + pad - 1, y - (hasTop ? 0 : pad - 3), x + roomW + pad - 1, y + roomH + (hasBot ? 0 : pad - 3));
-    }
+      g.fillStyle(0x0b101d, 1);
+      g.fillRoundedRect(
+        x - (hasLeft ? 2 : pad),
+        y - (hasTop ? 2 : pad),
+        roomW + (hasLeft ? 2 : pad) + (hasRight ? 2 : pad),
+        roomH + (hasTop ? 2 : pad) + (hasBot ? 2 : pad),
+        8,
+      );
+      g.lineStyle(2, 0x334155, 0.9);
+      if (!hasTop) {
+        g.lineBetween(x - (hasLeft ? 0 : pad - 3), y - pad + 1, x + roomW + (hasRight ? 0 : pad - 3), y - pad + 1);
+        g.fillStyle(0x1e293b, 1).fillRect(x + 18, y - pad - 4, roomW - 36, 5);
+      }
+      if (!hasBot) {
+        g.lineBetween(x - (hasLeft ? 0 : pad - 3), y + roomH + pad - 1, x + roomW + (hasRight ? 0 : pad - 3), y + roomH + pad - 1);
+        g.fillStyle(0x162033, 1).fillRect(x + 26, y + roomH + pad - 1, roomW - 52, 5);
+      }
+      if (!hasLeft) {
+        g.lineBetween(x - pad + 1, y - (hasTop ? 0 : pad - 3), x - pad + 1, y + roomH + (hasBot ? 0 : pad - 3));
+      }
+      if (!hasRight) {
+        g.lineBetween(x + roomW + pad - 1, y - (hasTop ? 0 : pad - 3), x + roomW + pad - 1, y + roomH + (hasBot ? 0 : pad - 3));
+      }
 
-    // Cool exterior orbital hardware on exposed surfaces!
-    if (!hasTop && r.type === 'command') {
-      // Communications antenna mast + dish above Command Deck
-      const ax = x + roomW * 0.45;
-      g.lineStyle(2.5, 0x64748b, 1).lineBetween(ax, y - pad, ax, y - pad - 38);
-      g.lineStyle(2, 0x94a3b8, 0.85).lineBetween(ax - 12, y - pad - 24, ax + 12, y - pad - 24);
-      g.fillStyle(blink ? 0x38bdf8 : 0x0c4a6e, 1).fillCircle(ax, y - pad - 40, 3.2);
-      if (blink) g.fillStyle(0x38bdf8, 0.25).fillCircle(ax, y - pad - 40, 9);
-    }
-    if (!hasTop && r.type === 'solar') {
-      // Exterior solar wing array extending above Solar rooms!
-      const sx = x + roomW * 0.5;
-      g.lineStyle(3, 0x475569, 1).lineBetween(sx, y - pad, sx, y - pad - 26);
-      g.fillStyle(0x1d4ed8, 0.92).fillRect(sx - 56, y - pad - 38, 112, 16);
-      g.lineStyle(1, 0x93c5fd, 0.75).strokeRect(sx - 56, y - pad - 38, 112, 16);
-      for (let k = -40; k <= 40; k += 16) g.lineBetween(sx + k, y - pad - 38, sx + k, y - pad - 22);
-    }
-    if (!hasTop && !hasRight) {
-      // Blinking red orbital corner beacon
-      g.fillStyle(blink ? 0xf43f5e : 0x4c0519, 1).fillCircle(x + roomW + pad - 2, y - pad + 2, 3);
-      if (blink) g.fillStyle(0xf43f5e, 0.24).fillCircle(x + roomW + pad - 2, y - pad + 2, 8);
+      if (!hasTop && r.type === 'command') {
+        const ax = x + roomW * 0.45;
+        g.lineStyle(2.5, 0x64748b, 1).lineBetween(ax, y - pad, ax, y - pad - 38);
+        g.lineStyle(2, 0x94a3b8, 0.85).lineBetween(ax - 12, y - pad - 24, ax + 12, y - pad - 24);
+        g.fillStyle(blink ? 0x38bdf8 : 0x0c4a6e, 1).fillCircle(ax, y - pad - 40, 3.2);
+        if (blink) g.fillStyle(0x38bdf8, 0.25).fillCircle(ax, y - pad - 40, 9);
+      }
+      if (!hasTop && r.type === 'solar') {
+        const sx = x + roomW * 0.5;
+        g.lineStyle(3, 0x475569, 1).lineBetween(sx, y - pad, sx, y - pad - 26);
+        g.fillStyle(0x1d4ed8, 0.92).fillRect(sx - 56, y - pad - 38, 112, 16);
+        g.lineStyle(1, 0x93c5fd, 0.75).strokeRect(sx - 56, y - pad - 38, 112, 16);
+        for (let k = -40; k <= 40; k += 16) g.lineBetween(sx + k, y - pad - 38, sx + k, y - pad - 22);
+      }
+      if (!hasTop && r.type === 'lift') {
+        // Lift pulley motor dome on top of a Transit Lift column
+        g.fillStyle(0x1e293b, 1).fillRoundedRect(x + roomW * 0.25, y - pad - 14, roomW * 0.5, 14, 5);
+        g.fillStyle(0x38bdf8, 0.85).fillRect(x + roomW * 0.35, y - pad - 9, roomW * 0.3, 4);
+      }
+      if (!hasTop && !hasRight) {
+        g.fillStyle(blink ? 0xf43f5e : 0x4c0519, 1).fillCircle(x + roomW + pad - 2, y - pad + 2, 3);
+        if (blink) g.fillStyle(0xf43f5e, 0.24).fillCircle(x + roomW + pad - 2, y - pad + 2, 8);
+      }
     }
   }
 }
@@ -170,10 +188,10 @@ export function drawRoomAtmosphereOverlay(
   const topBevel = Phaser.Math.Clamp(5 + oy * 6, 2, 12);
   const botBevel = Phaser.Math.Clamp(5 - oy * 6, 2, 12);
 
-  if (leftBevel > 0) quad(g, 0, 0, leftBevel, topBevel, leftBevel, h - botBevel, 0, h, 0x050811, 0.52);
-  if (rightBevel > 0) quad(g, w, 0, w - rightBevel, topBevel, w - rightBevel, h - botBevel, w, h, 0x050811, 0.52);
-  quad(g, 0, 0, w, 0, w - rightBevel, topBevel, leftBevel, topBevel, 0x04070f, 0.45);
-  quad(g, 0, h, w, h, w - rightBevel, h - botBevel, leftBevel, h - botBevel, 0x060a14, 0.35);
+  if (leftBevel > 0) quad(g, 0, 0, leftBevel, topBevel, leftBevel, h - botBevel, 0, h, 0x050811, 0.28);
+  if (rightBevel > 0) quad(g, w, 0, w - rightBevel, topBevel, w - rightBevel, h - botBevel, w, h, 0x050811, 0.28);
+  quad(g, 0, 0, w, 0, w - rightBevel, topBevel, leftBevel, topBevel, 0x04070f, 0.22);
+  quad(g, 0, h, w, h, w - rightBevel, h - botBevel, leftBevel, h - botBevel, 0x060a14, 0.18);
 
   if (!powered) {
     g.fillStyle(0x03060f, 0.58).fillRect(0, 0, w, h);
@@ -353,6 +371,25 @@ export function drawRoomFallbackCutaway(
         else g.fillStyle(0xfacc15, 1).fillCircle(px - 3 + sway, ty - bh * 0.06, 2.1);
       }
     }
+  } else if (type === 'lift') {
+    // Sleek futuristic vertical glass Transit Lift shaft with glowing cyan guide rails & floor beacons!
+    g.fillStyle(0x0b1526, 1).fillRect(0, 0, w, h);
+    // Recessed dark shaft walls + glowing vertical energy rails
+    g.fillStyle(0x11223a, 1).fillRect(w * 0.16, 0, w * 0.68, h);
+    g.lineStyle(3, 0x334155, 1).lineBetween(w * 0.16, 0, w * 0.16, h).lineBetween(w * 0.84, 0, w * 0.84, h);
+    g.lineStyle(2.5, 0x38bdf8, 0.75 + 0.2 * pulse).lineBetween(w * 0.24, 0, w * 0.24, h).lineBetween(w * 0.76, 0, w * 0.76, h);
+    // Horizontal safety rungs inside the shaft
+    g.lineStyle(1.2, 0x1e3a5f, 0.9);
+    for (let gy = 14; gy < h; gy += 18) g.lineBetween(w * 0.26, gy, w * 0.74, gy);
+    // Side corridor airlock doors leading onto this deck
+    g.fillStyle(0x1e293b, 1).fillRect(4, h * 0.28, w * 0.11, h * 0.66).fillRect(w - w * 0.11 - 4, h * 0.28, w * 0.11, h * 0.66);
+    g.fillStyle(0x38bdf8, 0.85).fillRect(6, h * 0.24, w * 0.08, 3).fillRect(w - w * 0.08 - 6, h * 0.24, w * 0.08, 3);
+    // Glowing animated glass elevator cab parked smoothly in the center!
+    const cabY = h * 0.26 + Math.sin(timeSec * 1.4) * 3;
+    g.fillStyle(0x1e3a5f, 0.85).fillRoundedRect(w * 0.26, cabY, w * 0.48, h * 0.64, 6);
+    g.fillStyle(0x7fdbff, 0.22).fillRoundedRect(w * 0.30, cabY + 6, w * 0.40, h * 0.48, 4);
+    g.lineStyle(2, 0x7fdbff, 0.9).strokeRoundedRect(w * 0.26, cabY, w * 0.48, h * 0.64, 6);
+    g.fillStyle(0xffe066, 0.9).fillRect(w * 0.36, cabY + 3, w * 0.28, 3);
   } else {
     // Generic tidy sci-fi fallback for any other missing image
     g.fillStyle(def.color, 0.14).fillRect(bx0 + 6, by0 + 6, bw - 12, bh - 12);

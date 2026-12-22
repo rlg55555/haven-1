@@ -11,18 +11,61 @@
  */
 import {
   BREACH_HP, GEAR_CATALOG, GRID_COLS, GRID_ROWS, HARVEST_COLLECT_BONUS, MAX_LEVEL, MAX_MISSION_CREW,
-  MISSIONS, PART_INFO, PATCH_COST, QUIZ_COOLDOWN_SECONDS, QUIZ_REWARD_SCRAP, RESOURCE_INFO, ROOM_TYPES,
-  RUSH_RISK_STEP, SALVAGE_PART_CHANCE, harvestTarget, levelUpScrapReward, missionFuel, upgradeCost,
+  MAX_ROOM_WIDTH, MISSIONS, PART_INFO, PATCH_COST, QUIZ_COOLDOWN_SECONDS, QUIZ_REWARD_SCRAP, RESOURCE_INFO,
+  ROOM_TYPES, RUSH_RISK_STEP, SALVAGE_PART_CHANCE, harvestTarget, levelUpScrapReward, missionFuel, upgradeCost,
 } from './content';
 import { chance, rand } from './rng';
 import {
-  addLog, addRoom, beds, canBuildAt, cloneState, crewById, crewInRoom, crewMaxHp, makeGear, roomById,
-  slotsFor,
+  addLog, addRoom, beds, canBuildAt, cloneState, crewById, crewInRoom, crewMaxHp, makeGear, roomAt,
+  roomById, slotsFor,
 } from './state';
 import { awardCrewXp, clampResources } from './tick';
-import type { Action, ActionResult, PartId, StationState } from './types';
+import type { Action, ActionResult, PartId, Room, RoomTypeId, StationState } from './types';
 
 const fail = (error: string): ActionResult => ({ ok: false, error });
+const canMergeType = (t: RoomTypeId) => t !== 'command' && t !== 'lift';
+
+/**
+ * Merges `room` horizontally with any touching same-type, same-level rooms on the same deck
+ * (up to MAX_ROOM_WIDTH = 3 cells wide, just like Fallout Shelter's 2x & 3x merged rooms!).
+ */
+function mergeAdjacentRooms(s: StationState, room: Room, t: number): void {
+  if (!canMergeType(room.type)) return;
+  let merged = false;
+  // Loop handles merging left AND right if built between two identical rooms!
+  for (let pass = 0; pass < 2; pass++) {
+    const left = roomAt(s, room.col - 1, room.row);
+    if (left && left.id !== room.id && left.type === room.type && left.level === room.level && left.width + room.width <= MAX_ROOM_WIDTH) {
+      absorbRoom(s, room, left, true);
+      merged = true;
+      continue;
+    }
+    const right = roomAt(s, room.col + room.width, room.row);
+    if (right && right.id !== room.id && right.type === room.type && right.level === room.level && room.width + right.width <= MAX_ROOM_WIDTH) {
+      absorbRoom(s, room, right, false);
+      merged = true;
+    }
+  }
+  if (merged) {
+    const def = ROOM_TYPES[room.type];
+    addLog(s, t, `Merged into a wide ${room.width}× ${def.label} (${slotsFor(room)} crew slots)!`, 'build');
+  }
+}
+
+function absorbRoom(s: StationState, keep: Room, other: Room, otherOnLeft: boolean): void {
+  if (otherOnLeft) keep.col = other.col;
+  keep.width = Math.min(MAX_ROOM_WIDTH, keep.width + other.width) as 1 | 2 | 3;
+  // Combine harvest progress & check ready state
+  const target = harvestTarget(keep.type, keep.level, keep.width);
+  keep.harvest = Math.min(target, Math.round((keep.harvest + other.harvest) * 1000) / 1000);
+  keep.harvestReady = target > 0 && keep.harvest >= target;
+  if (!keep.craft && other.craft) keep.craft = other.craft;
+  if (!keep.breach && other.breach) keep.breach = other.breach;
+  // Move all crew & any boarders from the absorbed room into the merged room
+  for (const c of s.crew) if (c.roomId === other.id) c.roomId = keep.id;
+  if (s.boarders?.roomId === other.id) s.boarders.roomId = keep.id;
+  s.rooms = s.rooms.filter((r) => r.id !== other.id);
+}
 
 export function applyAction(input: StationState, action: Action): ActionResult {
   const s = cloneState(input);
@@ -36,8 +79,9 @@ export function applyAction(input: StationState, action: Action): ActionResult {
       if (!canBuildAt(s, action.col, action.row, GRID_COLS, GRID_ROWS)) return fail('Rooms must be built next to another room.');
       if (res.scrap < def.cost) return fail(`Need ${def.cost} scrap (you have ${Math.floor(res.scrap)}).`);
       res.scrap -= def.cost;
-      addRoom(s, action.roomType, action.col, action.row);
+      const created = addRoom(s, action.roomType, action.col, action.row);
       addLog(s, t, `Built a new ${def.label}.`, 'build');
+      mergeAdjacentRooms(s, created, t);
       break;
     }
 
@@ -45,13 +89,14 @@ export function applyAction(input: StationState, action: Action): ActionResult {
       const room = roomById(s, action.roomId);
       if (!room) return fail('Room not found.');
       const def = ROOM_TYPES[room.type];
-      if (!def.buildable) return fail("This room can't be upgraded yet.");
+      if (!def.buildable || room.type === 'lift') return fail("This room can't be upgraded.");
       if (room.level >= MAX_LEVEL) return fail('Already at max level.');
-      const cost = upgradeCost(def.cost, room.level);
+      const cost = upgradeCost(def.cost, room.level, room.width);
       if (res.scrap < cost) return fail(`Need ${cost} scrap (you have ${Math.floor(res.scrap)}).`);
       res.scrap -= cost;
       room.level++;
       addLog(s, t, `Upgraded ${def.label} to level ${room.level}.`, 'build');
+      mergeAdjacentRooms(s, room, t);
       break;
     }
 
@@ -66,7 +111,7 @@ export function applyAction(input: StationState, action: Action): ActionResult {
       if (!isConnected(rest)) return fail('Removing this room would cut the station in two.');
       for (const c of s.crew) if (c.roomId === room.id) c.roomId = null;
       s.rooms = rest;
-      res.scrap += Math.floor(def.cost / 2); // get half the scrap back
+      res.scrap += Math.floor((def.cost * room.width) / 2); // get half the scrap back
       addLog(s, t, `Took apart the ${def.label}.`, 'build');
       break;
     }
@@ -154,7 +199,7 @@ export function applyAction(input: StationState, action: Action): ActionResult {
         s.morale = Math.max(20, Math.round((s.morale - 3) * 10) / 10);
         addLog(s, t, `Overdrive overloaded in ${def.label}! A hull breach opened — fix it fast!`, 'breach');
       } else {
-        const amt = Math.max(2, Math.round(harvestTarget(room.type, room.level) * 1.25));
+        const amt = Math.max(2, Math.round(harvestTarget(room.type, room.level, room.width) * 1.25));
         res[def.makes] += amt;
         room.harvest = 0;
         room.harvestReady = false;
@@ -341,14 +386,22 @@ export function applyAction(input: StationState, action: Action): ActionResult {
   return { ok: true, state: s };
 }
 
-/** True if all rooms touch each other in one connected piece. */
-function isConnected(rooms: { col: number; row: number }[]): boolean {
+/** True if all rooms (expanded across their 1..3 width cells) touch each other in one connected piece. */
+function isConnected(rooms: { col: number; row: number; width?: number }[]): boolean {
   if (rooms.length === 0) return true;
   const key = (c: number, r: number) => `${c},${r}`;
-  const all = new Set(rooms.map((r) => key(r.col, r.row)));
+  const all = new Set<string>();
+  const cells: { col: number; row: number }[] = [];
+  for (const r of rooms) {
+    const w = r.width ?? 1;
+    for (let dx = 0; dx < w; dx++) {
+      all.add(key(r.col + dx, r.row));
+      cells.push({ col: r.col + dx, row: r.row });
+    }
+  }
   const seen = new Set<string>();
-  const queue = [rooms[0]];
-  seen.add(key(rooms[0].col, rooms[0].row));
+  const queue = [cells[0]];
+  seen.add(key(cells[0].col, cells[0].row));
   while (queue.length) {
     const { col, row } = queue.pop()!;
     for (const [dc, dr] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {

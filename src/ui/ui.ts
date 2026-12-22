@@ -197,7 +197,8 @@ export class GameUI {
       case 'room': {
         const room = roomById(s, this.panel.roomId);
         if (!room) return this.close();
-        title = `${ROOM_TYPES[room.type].icon} ${ROOM_TYPES[room.type].label}${room.level > 1 ? ` · Lv ${room.level}` : ''}`;
+        const wTag = (room.width ?? 1) > 1 ? ` · ${room.width}× Wide` : '';
+        title = `${ROOM_TYPES[room.type].icon} ${ROOM_TYPES[room.type].label}${wTag}${room.level > 1 ? ` · Lv ${room.level}` : ''}`;
         html = this.roomPanel(s, room);
         break;
       }
@@ -457,8 +458,15 @@ export class GameUI {
       const noPower = d.power > 0 && s.resources.power <= 0 && workers.length > 0;
       const riskPct = Math.round(room.rushRisk * 100);
       const canRush = !room.breach && s.boarders?.roomId !== room.id && workers.some((w) => w.health > 0) && !noPower;
+      const w = room.width ?? 1;
+      const mergeNote = w >= 3
+        ? `<div style="color:var(--good)">🏛 Grand 3× Merged Chamber (+30% speed & massive harvest!)</div>`
+        : w === 2
+          ? `<div style="color:var(--good)">🔗 2× Merged Chamber (+15% speed! Build one more next door for a 3× Grand Chamber.)</div>`
+          : '<div class="muted">Tip: build an identical room right next to this one to merge into a 2× or 3× wide chamber!</div>';
       html += `<div class="box">Makes <b>${out.toFixed(2)}</b> ${info.icon} ${info.label}/s${d.skill ? ` · best skill: <b>${SKILL_INFO[d.skill].label}</b>` : ''}
-        ${nb ? `<div style="color:var(--good)">🔗 Merged with ${nb} matching room${nb > 1 ? 's' : ''}: +${Math.round(nb * NEIGHBOR_BONUS * 100)}%</div>` : '<div class="muted">Tip: build another one right next to it to merge into a wide room (+20%).</div>'}
+        ${mergeNote}
+        ${nb ? `<div style="color:var(--good)">🔗 Bonus link with ${nb} matching room${nb > 1 ? 's' : ''} above/below: +${Math.round(nb * NEIGHBOR_BONUS * 100)}%</div>` : ''}
         ${noPower ? '<div style="color:var(--bad)">⚡ No power! Build or staff a Solar Array.</div>' : ''}
         <div class="overdrive-row">
           <span class="muted">Instant burst + XP (risk cools down over time)</span>
@@ -498,10 +506,12 @@ export class GameUI {
 
     if (d.buildable) {
       html += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">';
-      if (room.level < MAX_LEVEL) {
-        const cost = upgradeCost(d.cost, room.level);
-        html += `<button class="btn primary" data-act="upgrade" data-room="${room.id}" ${s.resources.scrap < cost ? 'disabled' : ''}>Upgrade to Lv ${room.level + 1} (${cost} 🔩)</button>`;
-      } else html += '<span class="muted">Max level ★★★</span>';
+      if (room.type !== 'lift') {
+        if (room.level < MAX_LEVEL) {
+          const cost = upgradeCost(d.cost, room.level, room.width ?? 1);
+          html += `<button class="btn primary" data-act="upgrade" data-room="${room.id}" ${s.resources.scrap < cost ? 'disabled' : ''}>Upgrade to Lv ${room.level + 1} (${cost} 🔩)</button>`;
+        } else html += '<span class="muted">Max level ★★★</span>';
+      }
       html += `<button class="btn danger" data-act="demolish" data-room="${room.id}">${this.confirmDemolish === room.id ? 'Tap again to remove' : 'Remove'}</button></div>`;
     }
     return html;

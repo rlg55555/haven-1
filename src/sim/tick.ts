@@ -16,13 +16,13 @@ import {
   PIRATE_GRACE_SECONDS, POD_CHANCE_EARLY, POD_CHANCE_LATE, POD_EARLY_CREW, POD_LOOT, POD_LOOT_CHANCE,
   POD_STOWAWAY_CHANCE, POD_WAIT_SECONDS, RESOURCE_ORDER, ROOM_TYPES, RUSH_RISK_COOLDOWN_PER_SEC,
   SKILL_INFO, STARVE_DAMAGE, TRAIN_SECONDS, TROUBLE_CARGO_LOSS, TROUBLE_DAMAGE, cargoMultiplier,
-  harvestTarget, levelMultiplier, missionDanger, pilotMultiplier, skillMultiplier,
+  harvestTarget, levelMultiplier, mergedOutputMultiplier, missionDanger, pilotMultiplier, skillMultiplier,
 } from './content';
 import { chance, pick, randInt } from './rng';
 import { GOALS } from './goals';
 import {
   addLog, beds, caps, crewById, crewDefense, crewFightDamage, crewInRoom, crewMaxHp, crewRepairRate,
-  crewWorkBonus, effectiveSkill, equippedBlueprints, grantXp, makeCrew, moraleMultiplier,
+  crewWorkBonus, effectiveSkill, equippedBlueprints, grantXp, makeCrew, moraleMultiplier, roomsTouch,
 } from './state';
 import type { CrewMember, PartId, Parts, ResourceId, Resources, Room, StationState } from './types';
 
@@ -125,13 +125,13 @@ export function applyEconomy(s: StationState, clamp: boolean, live = true): void
     r.power -= def.power;
 
     // Fill the tap-to-collect bonus harvest batch on a calm ~3-4 minute cadence
-    // (staffing & upgrading gives bigger payouts rather than frantic click-spam!).
+    // (staffing, merging & upgrading gives bigger payouts rather than frantic click-spam!).
     if (clamp && def.harvestBatch > 0 && !room.harvestReady) {
-      const target = harvestTarget(room.type, room.level);
+      const target = harvestTarget(room.type, room.level, room.width ?? 1);
       const avgSkill = def.skill
         ? workers.reduce((sum, w) => sum + effectiveSkill(w, def.skill!), 0) / workers.length
         : 5;
-      const cycleSpeed = Math.min(1.5, 0.85 + workers.length * 0.12 + avgSkill * 0.03);
+      const cycleSpeed = Math.min(1.5, 0.85 + workers.length * 0.09 + avgSkill * 0.03);
       const stepGain = (target / HARVEST_CYCLE_SECONDS) * cycleSpeed;
       room.harvest = Math.min(target, Math.round((room.harvest + stepGain) * 1000) / 1000);
       if (room.harvest >= target) {
@@ -153,12 +153,12 @@ export function workerOutput(room: Room, workers: CrewMember[], neighbors = 0, m
     const sk = def.skill ? effectiveSkill(w, def.skill) : 5;
     made += def.rate * skillMultiplier(sk) * crewWorkBonus(w);
   }
-  return made * levelMultiplier(room.level) * (1 + NEIGHBOR_BONUS * neighbors) * moraleMultiplier(morale);
+  return made * levelMultiplier(room.level) * mergedOutputMultiplier(room.width ?? 1) * (1 + NEIGHBOR_BONUS * neighbors) * moraleMultiplier(morale);
 }
 
-/** How many rooms of the same type touch this room (they work together for a bonus). */
+/** How many OTHER rooms of the same type touch this room (they work together for a bonus). */
 export function sameTypeNeighbors(s: StationState, room: Room): number {
-  return s.rooms.filter((r) => r.type === room.type && Math.abs(r.col - room.col) + Math.abs(r.row - room.row) === 1).length;
+  return s.rooms.filter((r) => r.type === room.type && roomsTouch(room, r)).length;
 }
 
 /** Advances active crafting jobs in Workshop rooms. */
@@ -447,7 +447,7 @@ function applyBoarders(s: StationState, t: number): void {
   }
   b.moveIn -= 1;
   if (b.moveIn <= 0) {
-    const next = s.rooms.filter((r) => Math.abs(r.col - room.col) + Math.abs(r.row - room.row) === 1);
+    const next = s.rooms.filter((r) => roomsTouch(room, r));
     if (next.length) {
       const to = pick(s, next);
       b.roomId = to.id;

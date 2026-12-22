@@ -45,7 +45,7 @@ export interface SceneHooks {
 
 interface RoomView {
   box: Phaser.GameObjects.Container;
-  artImg: Phaser.GameObjects.Image | null;
+  artImgs: Phaser.GameObjects.Image[];
   fallback: Phaser.GameObjects.Graphics;
   atmo: Phaser.GameObjects.Graphics;
   girder: Phaser.GameObjects.Graphics;
@@ -58,14 +58,25 @@ interface RoomView {
   key: string;
   col: number;
   row: number;
+  span: number;
   floorY: number;
+}
+
+interface CrewRig {
+  root: Phaser.GameObjects.Container;
+  armBack: Phaser.GameObjects.Image;
+  legBack: Phaser.GameObjects.Image;
+  legFront: Phaser.GameObjects.Image;
+  torso: Phaser.GameObjects.Image;
+  head: Phaser.GameObjects.Image;
+  armFront: Phaser.GameObjects.Image;
 }
 
 interface CrewView {
   body: Phaser.GameObjects.Container;
   aura: Phaser.GameObjects.Graphics;
   shadow: Phaser.GameObjects.Ellipse;
-  img: Phaser.GameObjects.Image | null;
+  rig: CrewRig | null;
   fallback: Phaser.GameObjects.Graphics;
   gearFx: Phaser.GameObjects.Graphics;
   hpBar: Phaser.GameObjects.Graphics;
@@ -77,6 +88,8 @@ interface CrewView {
   facing: number;
   roomKey: string;
   artKey: string;
+  initialized: boolean;
+  path: { x: number; y: number; vertical?: boolean }[];
 }
 
 export class StationScene extends Phaser.Scene {
@@ -121,9 +134,9 @@ export class StationScene extends Phaser.Scene {
     for (const type of ROOM_ART_TYPES) {
       this.load.image(`room_${type}`, `./art/rooms/${type}.jpg`);
     }
-    for (let i = 1; i <= 8; i++) {
+    for (let i = 1; i <= 12; i++) {
       const n = String(i).padStart(2, '0');
-      this.load.image(`crew_${n}`, `./art/crew/crew-${n}.png`);
+      this.load.spritesheet(`rig_${n}`, `./art/crew/rig-${n}.png`, { frameWidth: 128, frameHeight: 128 });
     }
   }
 
@@ -210,7 +223,7 @@ export class StationScene extends Phaser.Scene {
     for (const room of s.rooms) {
       alive.add(room.id);
       let v = this.rooms.get(room.id);
-      const key = `${room.type}@${room.col},${room.row}`;
+      const key = `${room.type}@${room.col},${room.row}x${room.width ?? 1}`;
       if (v && v.key !== key) { v.box.destroy(); this.rooms.delete(room.id); v = undefined; }
       if (!v) { v = this.makeRoom(room, key); this.rooms.set(room.id, v); }
       this.updateRoomStatic(v, room, s);
@@ -226,55 +239,61 @@ export class StationScene extends Phaser.Scene {
   }
 
   private makeRoom(room: Room, key: string): RoomView {
+    const span = room.width ?? 1;
+    const totalW = ROOM_W * span;
     const texKey = `room_${room.type}`;
-    const hasArt = this.hasValidTexture(texKey);
+    const hasArt = room.type !== 'lift' && this.hasValidTexture(texKey);
     const fallback = this.add.graphics();
-    let artImg: Phaser.GameObjects.Image | null = null;
+    const artImgs: Phaser.GameObjects.Image[] = [];
     if (hasArt) {
-      // Scale slightly oversized (1.12x) so we can shift the crop window smoothly for true 2.5D parallax!
-      artImg = this.add.image(ROOM_W / 2, ROOM_H / 2, texKey)
-        .setDisplaySize(ROOM_W * 1.12, ROOM_H * 1.12);
+      // One seamless 16:9 Nano Banana bay per width unit (alternating flipX on bay 2 for wide panoramic flow!)
+      for (let i = 0; i < span; i++) {
+        const img = this.add.image(i * ROOM_W + ROOM_W / 2, ROOM_H / 2, texKey)
+          .setDisplaySize(ROOM_W * 1.12, ROOM_H * 1.12);
+        if (i % 2 === 1) img.setFlipX(true);
+        artImgs.push(img);
+      }
     }
     const atmo = this.add.graphics();
     const girder = this.add.graphics();
     const glow = this.add.graphics();
 
-    // Sleek floating collectible badge (only shown when room is ready to tap!)
+    // Sleek floating collectible badge centered across the entire 1x/2x/3x chamber!
     const badgeBg = this.add.graphics();
     const badgeText = this.add.text(0, 0, '', {
       fontFamily: 'Chakra Petch, system-ui, sans-serif', fontSize: '13px', fontStyle: 'bold', color: '#05070f',
     }).setOrigin(0.5);
-    const badge = this.add.container(ROOM_W / 2, 38, [badgeBg, badgeText]).setVisible(false);
+    const badge = this.add.container(totalW / 2, 38, [badgeBg, badgeText]).setVisible(false);
 
-    // Hull breach overlay (sits above crew at depth 13)
-    const flash = this.add.rectangle(ROOM_W / 2, ROOM_H / 2, ROOM_W, ROOM_H, 0xff2a2a, 0.34);
+    // Hull breach overlay covering the whole 1x/2x/3x chamber
+    const flash = this.add.rectangle(totalW / 2, ROOM_H / 2, totalW, ROOM_H, 0xff2a2a, 0.34);
     this.tweens.add({ targets: flash, alpha: 0.08, duration: 520, yoyo: true, repeat: -1 });
     const crack = this.add.graphics();
     crack.lineStyle(3, 0x000000, 0.9);
-    const cx = ROOM_W * 0.62, cy = ROOM_H * 0.46;
+    const cx = totalW * 0.58, cy = ROOM_H * 0.46;
     for (let i = 0; i < 7; i++) {
       const a = (i / 7) * Math.PI * 2 + 0.3;
       crack.lineBetween(cx, cy, cx + Math.cos(a) * (18 + (i % 3) * 10), cy + Math.sin(a) * (14 + (i % 2) * 8));
     }
     crack.fillStyle(0x000000, 1).fillCircle(cx, cy, 6);
-    const warn = this.add.text(ROOM_W / 2, 24, '⚠ BREACH\ntap to patch', {
+    const warn = this.add.text(totalW / 2, 24, '⚠ BREACH\ntap to patch', {
       fontFamily: 'Chakra Petch, system-ui, sans-serif', fontSize: '13px', fontStyle: 'bold', color: '#ffffff', align: 'center',
       stroke: '#000000', strokeThickness: 4,
     }).setOrigin(0.5, 0);
     const breachBar = this.add.graphics();
     const breach = this.add.container(cellX(room.col), cellY(room.row), [flash, crack, warn, breachBar]).setVisible(false).setDepth(13);
 
-    const children: Phaser.GameObjects.GameObject[] = artImg
-      ? [artImg, atmo, girder, glow, badge]
+    const children: Phaser.GameObjects.GameObject[] = artImgs.length > 0
+      ? [...artImgs, atmo, girder, glow, badge]
       : [fallback, atmo, girder, glow, badge];
     const box = this.add.container(cellX(room.col), cellY(room.row), children).setDepth(5);
     box.once('destroy', () => breach.destroy());
-    box.setScale(0.75).setAlpha(0);
+    box.setScale(0.82).setAlpha(0);
     this.tweens.add({ targets: box, scale: 1, alpha: 1, duration: 220, ease: 'Back.Out' });
 
     return {
-      box, artImg, fallback, atmo, girder, glow, badge, badgeBg, badgeText,
-      breach, breachBar, key, col: room.col, row: room.row, floorY: cellY(room.row) + ROOM_H - 12,
+      box, artImgs, fallback, atmo, girder, glow, badge, badgeBg, badgeText,
+      breach, breachBar, key, col: room.col, row: room.row, span, floorY: cellY(room.row) + ROOM_H - 12,
     };
   }
 
@@ -285,42 +304,52 @@ export class StationScene extends Phaser.Scene {
 
   private updateRoomStatic(v: RoomView, room: Room, s: StationState) {
     const def = ROOM_TYPES[room.type];
-    const mergeLeft = roomAt(s, room.col - 1, room.row)?.type === room.type;
-    const mergeRight = roomAt(s, room.col + 1, room.row)?.type === room.type;
+    const span = room.width ?? 1;
+    const totalW = ROOM_W * span;
+    const isLift = room.type === 'lift';
+    const liftAbove = isLift && roomAt(s, room.col, room.row - 1)?.type === 'lift';
+    const liftBelow = isLift && roomAt(s, room.col, room.row + 1)?.type === 'lift';
 
-    // Heavy dark structural steel cutaway girders (zero cluttered text banners!)
+    // Heavy dark structural steel cutaway girders spanning the full 1x / 2x / 3x width!
     const g = v.girder;
     g.clear();
-    // Top & bottom dark steel deck I-beams
-    g.fillStyle(0x090d17, 1).fillRect(0, 0, ROOM_W, 5).fillRect(0, ROOM_H - 6, ROOM_W, 6);
-    g.lineStyle(1, 0x334155, 0.7).lineBetween(0, 5, ROOM_W, 5).lineBetween(0, ROOM_H - 6, ROOM_W, ROOM_H - 6);
-    // Vertical steel bulkheads (thinner subtle rib when merged with same-type neighbour!)
-    if (!mergeLeft) {
-      g.fillStyle(0x090d17, 1).fillRect(0, 0, 5, ROOM_H);
-      g.lineStyle(1, 0x334155, 0.65).lineBetween(5, 5, 5, ROOM_H - 6);
-    } else {
-      g.lineStyle(1.5, 0x0b1120, 0.45).lineBetween(0, 6, 0, ROOM_H - 7);
+    if (!liftAbove) {
+      g.fillStyle(0x090d17, 1).fillRect(0, 0, totalW, 5);
+      g.lineStyle(1.4, def.color, 0.72).lineBetween(4, 4.5, totalW - 4, 4.5);
     }
-    if (!mergeRight) {
-      g.fillStyle(0x090d17, 1).fillRect(ROOM_W - 5, 0, 5, ROOM_H);
-      g.lineStyle(1, 0x334155, 0.65).lineBetween(ROOM_W - 5, 5, ROOM_W - 5, ROOM_H - 6);
+    if (!liftBelow) {
+      g.fillStyle(0x090d17, 1).fillRect(0, ROOM_H - 6, totalW, 6);
+      g.lineStyle(1, 0x334155, 0.65).lineBetween(0, ROOM_H - 6, totalW, ROOM_H - 6);
+    }
+    // Outer vertical blast bulkheads
+    g.fillStyle(0x090d17, 1).fillRect(0, 0, 5, ROOM_H).fillRect(totalW - 5, 0, 5, ROOM_H);
+    g.lineStyle(1, 0x334155, 0.65).lineBetween(5, 5, 5, ROOM_H - 6).lineBetween(totalW - 5, 5, totalW - 5, ROOM_H - 6);
+
+    // Sleek open arched steel structural ribs between merged bays (no dividing walls!)
+    for (let i = 1; i < span; i++) {
+      const rx = i * ROOM_W;
+      g.fillStyle(0x090d17, 0.78).fillRect(rx - 3, 5, 6, 18);
+      g.lineStyle(1.5, 0x475569, 0.55).lineBetween(rx, 5, rx, 24);
+      g.fillStyle(0x090d17, 0.45).fillRect(rx - 2, ROOM_H - 14, 4, 8);
     }
 
-    // Subtle colored theme pip strip + level stars tucked neatly into bottom-right girder
-    g.fillStyle(def.color, 0.85).fillRect(8, ROOM_H - 4, 22, 2.5);
-    for (let i = 0; i < room.level; i++) {
-      g.fillStyle(0xfacc15, 0.95).fillCircle(ROOM_W - 11 - i * 9, ROOM_H - 3.5, 2.3);
+    // Subtle colored theme pip + merged width badge + level stars tucked into bottom girder
+    if (!isLift) {
+      g.fillStyle(def.color, 0.85).fillRect(8, ROOM_H - 4, 22, 2.5);
+      for (let i = 0; i < room.level; i++) {
+        g.fillStyle(0xfacc15, 0.95).fillCircle(totalW - 11 - i * 9, ROOM_H - 3.5, 2.3);
+      }
     }
 
     // Ultra-clean slim harvest / craft progress line tucked inside the bottom steel girder!
     if (def.makes && def.harvestBatch > 0) {
-      const pct = Math.min(1, room.harvest / Math.max(1, harvestTarget(room.type, room.level)));
-      g.fillStyle(0x1e293b, 0.9).fillRect(36, ROOM_H - 4, ROOM_W - 76, 2.5);
-      g.fillStyle(room.harvestReady ? def.glowColor : def.color, 0.95).fillRect(36, ROOM_H - 4, (ROOM_W - 76) * pct, 2.5);
+      const pct = Math.min(1, room.harvest / Math.max(1, harvestTarget(room.type, room.level, span)));
+      g.fillStyle(0x1e293b, 0.9).fillRect(36, ROOM_H - 4, totalW - 76, 2.5);
+      g.fillStyle(room.harvestReady ? def.glowColor : def.color, 0.95).fillRect(36, ROOM_H - 4, (totalW - 76) * pct, 2.5);
     } else if (room.type === 'workshop' && room.craft) {
       const pct = Math.min(1, 1 - room.craft.remaining / Math.max(1, room.craft.duration));
-      g.fillStyle(0x1e293b, 0.9).fillRect(36, ROOM_H - 4, ROOM_W - 76, 2.5);
-      g.fillStyle(0x2dd4bf, 0.95).fillRect(36, ROOM_H - 4, (ROOM_W - 76) * pct, 2.5);
+      g.fillStyle(0x1e293b, 0.9).fillRect(36, ROOM_H - 4, totalW - 76, 2.5);
+      g.fillStyle(0x2dd4bf, 0.95).fillRect(36, ROOM_H - 4, (totalW - 76) * pct, 2.5);
     }
 
     // Glowing Ready-to-Collect orb badge
@@ -347,15 +376,11 @@ export class StationScene extends Phaser.Scene {
     v.breachBar.clear();
     if (room.breach) {
       const p = 1 - room.breach.hp / room.breach.maxHp;
-      v.breachBar.fillStyle(0x000000, 0.7).fillRect(26, ROOM_H - 28, ROOM_W - 52, 7);
-      v.breachBar.fillStyle(0x4ade80, 1).fillRect(26, ROOM_H - 28, (ROOM_W - 52) * p, 7);
+      v.breachBar.fillStyle(0x000000, 0.7).fillRect(26, ROOM_H - 28, totalW - 52, 7);
+      v.breachBar.fillStyle(0x4ade80, 1).fillRect(26, ROOM_H - 28, (totalW - 52) * p, 7);
     }
   }
 
-  /**
-   * Updates exterior hull beacons, real-time 2.5D parallax texture shifting via setCrop(),
-   * animated room atmosphere overlays, and pulsating ready-to-collect glow rims!
-   */
   private updateRooms3D(timeSec: number) {
     const s = this.store.state;
     const cam = this.cameras.main;
@@ -368,51 +393,52 @@ export class StationScene extends Phaser.Scene {
       const v = this.rooms.get(room.id);
       if (!v) continue;
       const def = ROOM_TYPES[room.type];
-      const rcx = cellX(room.col) + ROOM_W * 0.5;
+      const span = room.width ?? 1;
+      const totalW = ROOM_W * span;
+      const rcx = cellX(room.col) + totalW * 0.5;
       const rcy = cellY(room.row) + ROOM_H * 0.5;
       const ox = Phaser.Math.Clamp((rcx - camX) / 460, -1.15, 1.15);
       const oy = Phaser.Math.Clamp((rcy - camY) / 340, -1.0, 1.0);
-      const box = computeRoomBox3D(ROOM_W, ROOM_H, ox, oy);
+      const box = computeRoomBox3D(totalW, ROOM_H, ox, oy);
 
-      // Crew stand cleanly on the foreground grated deck of the 16:9 cutaway room!
       v.floorY = cellY(room.row) + ROOM_H - 12 - oy * 2.5;
-
-      const mergeLeft = roomAt(s, room.col - 1, room.row)?.type === room.type;
-      const mergeRight = roomAt(s, room.col + 1, room.row)?.type === room.type;
 
       const workers = crewInRoom(s, room.id).filter((c) => c.health > 0);
       const powered = !(def.power > 0 && s.resources.power <= 0);
       const active = powered && !room.breach && s.boarders?.roomId !== room.id && (
-        workers.length > 0 || room.type === 'command' || room.type === 'quarters' || room.type === 'storage'
+        workers.length > 0 || room.type === 'command' || room.type === 'quarters' || room.type === 'storage' || room.type === 'lift'
       );
 
-      if (v.artImg) {
-        // True 2.5D parallax shift inside the steel frame using Phaser 4's zero-overhead setCrop()!
-        const texW = v.artImg.width;
-        const texH = v.artImg.height;
-        const cropW = texW / 1.12;
-        const cropH = texH / 1.12;
-        const maxShiftX = (texW - cropW) * 0.48;
-        const maxShiftY = (texH - cropH) * 0.48;
-        const cx = (texW - cropW) * 0.5 + ox * maxShiftX;
-        const cy = (texH - cropH) * 0.5 + oy * maxShiftY;
-        v.artImg.setCrop(cx, cy, cropW, cropH);
-        v.artImg.setPosition(ROOM_W / 2 - ox * (ROOM_W * 0.055), ROOM_H / 2 - oy * (ROOM_H * 0.055));
-        v.artImg.setAlpha(powered ? 1 : 0.45);
+      if (v.artImgs.length > 0) {
+        for (let i = 0; i < v.artImgs.length; i++) {
+          const img = v.artImgs[i];
+          const texW = img.width;
+          const texH = img.height;
+          const cropW = texW / 1.12;
+          const cropH = texH / 1.12;
+          const maxShiftX = (texW - cropW) * 0.48;
+          const maxShiftY = (texH - cropH) * 0.48;
+          const bayOx = Phaser.Math.Clamp(((cellX(room.col + i) + ROOM_W * 0.5) - camX) / 460, -1.15, 1.15);
+          const cx = (texW - cropW) * 0.5 + (img.flipX ? -bayOx : bayOx) * maxShiftX;
+          const cy = (texH - cropH) * 0.5 + oy * maxShiftY;
+          img.setCrop(cx, cy, cropW, cropH);
+          img.setPosition(i * ROOM_W + ROOM_W / 2 - bayOx * (ROOM_W * 0.055), ROOM_H / 2 - oy * (ROOM_H * 0.055));
+          img.setAlpha(powered ? 1 : 0.45);
+        }
       } else {
-        drawRoomFallbackCutaway(v.fallback, room.type, room.level, box, mergeLeft, mergeRight, timeSec, powered, active);
+        drawRoomFallbackCutaway(v.fallback, room.type, room.level, box, false, false, timeSec, powered, active);
       }
 
-      drawRoomAtmosphereOverlay(v.atmo, room.type, box, timeSec, active, powered, mergeLeft, mergeRight);
+      drawRoomAtmosphereOverlay(v.atmo, room.type, box, timeSec, active, powered, false, false);
 
-      // Sleek pulsating colored glow border when ready to collect!
+      // Sleek pulsating colored glow border wrapping the full 1x / 2x / 3x chamber!
       v.glow.clear();
       const collectable = this.isRoomCollectable(room) && !room.breach;
       if (collectable) {
         const pulse = 0.5 + 0.5 * Math.sin(timeSec * 5.0 + room.id);
-        v.glow.lineStyle(7, def.glowColor, 0.16 + 0.24 * pulse).strokeRect(1, 1, ROOM_W - 2, ROOM_H - 2);
-        v.glow.lineStyle(3, def.glowColor, 0.72 + 0.28 * pulse).strokeRect(2, 2, ROOM_W - 4, ROOM_H - 4);
-        v.glow.lineStyle(1.2, 0xffffff, 0.4 + 0.45 * pulse).strokeRect(4, 4, ROOM_W - 8, ROOM_H - 8);
+        v.glow.lineStyle(7, def.glowColor, 0.16 + 0.24 * pulse).strokeRect(1, 1, totalW - 2, ROOM_H - 2);
+        v.glow.lineStyle(3, def.glowColor, 0.72 + 0.28 * pulse).strokeRect(2, 2, totalW - 4, ROOM_H - 4);
+        v.glow.lineStyle(1.2, 0xffffff, 0.4 + 0.45 * pulse).strokeRect(4, 4, totalW - 8, ROOM_H - 8);
         v.badge.setY(34 + Math.sin(timeSec * 4.4 + room.id) * 3.5);
         v.badge.setScale(0.96 + 0.08 * pulse);
       }
@@ -458,11 +484,12 @@ export class StationScene extends Phaser.Scene {
     }
     if (!b || !room) { this.lastBoarderHp = null; return; }
     if (!this.boarderView) {
+      const totalW = ROOM_W * (room.width ?? 1);
       const figs: Phaser.GameObjects.Container[] = [];
       const outline = this.add.graphics();
-      outline.lineStyle(4, 0xff2a2a, 1).strokeRect(1, 1, ROOM_W - 2, ROOM_H - 2);
+      outline.lineStyle(4, 0xff2a2a, 1).strokeRect(1, 1, totalW - 2, ROOM_H - 2);
       this.tweens.add({ targets: outline, alpha: 0.2, duration: 380, yoyo: true, repeat: -1 });
-      const label = this.add.text(ROOM_W / 2, -26, b.kind === 'pirates' ? '⚔ PIRATES' : '👾 ALIENS', {
+      const label = this.add.text(totalW / 2, -26, b.kind === 'pirates' ? '⚔ PIRATES' : '👾 ALIENS', {
         fontFamily: 'Chakra Petch, system-ui, sans-serif', fontSize: '13px', fontStyle: 'bold', color: '#ff6b6b', stroke: '#000000', strokeThickness: 4,
       }).setOrigin(0.5);
       const bar = this.add.graphics();
@@ -480,13 +507,14 @@ export class StationScene extends Phaser.Scene {
           g.fillStyle(0x7e22ce, 1).fillTriangle(-11, -6, -18, 2, -7, 0).fillTriangle(11, -6, 18, 2, 7, 0);
           g.fillStyle(0x38bdf8, 1).fillCircle(-5, -26, 2.5).fillCircle(5, -26, 2.5).fillCircle(-3, -21, 1.8).fillCircle(3, -21, 1.8);
         }
-        const fig = this.add.container(ROOM_W * (0.28 + 0.46 * (i / Math.max(1, b.count - 1))), ROOM_H - 12, [g]);
+        const fig = this.add.container(totalW * (0.28 + 0.46 * (i / Math.max(1, b.count - 1))), ROOM_H - 12, [g]);
         this.tweens.add({ targets: fig, y: ROOM_H - 18, duration: 240 + i * 40, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
         figs.push(fig);
       }
       const box = this.add.container(cellX(room.col), cellY(room.row), [outline, ...figs, bar, label]).setDepth(14);
       this.boarderView = { box, bar, figs, key };
     }
+    const totalW = ROOM_W * (room.width ?? 1);
     const p = Math.max(0, b.hp / b.maxHp);
     if (this.lastBoarderHp !== null && b.hp < this.lastBoarderHp) {
       play('fight');
@@ -495,8 +523,8 @@ export class StationScene extends Phaser.Scene {
     }
     this.lastBoarderHp = b.hp;
     this.boarderView.bar.clear();
-    this.boarderView.bar.fillStyle(0x000000, 0.72).fillRect(14, -14, ROOM_W - 28, 7);
-    this.boarderView.bar.fillStyle(0xff4d4d, 1).fillRect(14, -14, (ROOM_W - 28) * p, 7);
+    this.boarderView.bar.fillStyle(0x000000, 0.72).fillRect(14, -14, totalW - 28, 7);
+    this.boarderView.bar.fillStyle(0xff4d4d, 1).fillRect(14, -14, (totalW - 28) * p, 7);
   }
 
   private flashLaser(room: Room) {
@@ -549,7 +577,23 @@ export class StationScene extends Phaser.Scene {
   }
 
   private crewArtKey(c: CrewMember): string {
-    return `crew_${String(crewArtIndex(c)).padStart(2, '0')}`;
+    return `rig_${String(crewArtIndex(c)).padStart(2, '0')}`;
+  }
+
+  /** Finds the best X coordinate to travel vertically between decks (prefers built Transit Lifts!). */
+  private findVerticalShaftX(s: StationState, curX: number, destX: number): number {
+    const lifts = s.rooms.filter((r) => r.type === 'lift');
+    if (lifts.length > 0) {
+      let bestX = cellX(lifts[0].col) + ROOM_W * 0.5;
+      let bestD = Infinity;
+      for (const l of lifts) {
+        const lx = cellX(l.col) + ROOM_W * 0.5;
+        const d = Math.abs(lx - curX) + Math.abs(lx - destX);
+        if (d < bestD) { bestD = d; bestX = lx; }
+      }
+      return bestX;
+    }
+    return (curX + destX) * 0.5;
   }
 
   private syncCrew(s: StationState) {
@@ -558,20 +602,42 @@ export class StationScene extends Phaser.Scene {
       alive.add(c.id);
       let v = this.crew.get(c.id);
       const artKey = this.crewArtKey(c);
-      if (!v) {
+      if (!v || v.artKey !== artKey) {
+        v?.body.destroy();
         v = this.makeCrew(c, artKey);
         this.crew.set(c.id, v);
       } else {
         v.name.setText(`${c.name.split(' ')[0]} · Lv${c.level}`);
       }
       const room = this.roomFor(c, s);
+      const totalW = ROOM_W * (room.width ?? 1);
       const roomKey = `${room.id}`;
       const rv = this.rooms.get(room.id);
       const floorY = rv ? rv.floorY : cellY(room.row) + ROOM_H - 12;
       if (v.roomKey !== roomKey && this.dragCrew?.id !== c.id) {
         v.roomKey = roomKey;
-        v.body.setPosition(cellX(room.col) + 40 + Math.random() * (ROOM_W - 80), floorY);
-        v.targetX = cellX(room.col) + 40 + Math.random() * (ROOM_W - 80);
+        const destX = cellX(room.col) + 40 + Math.random() * Math.max(20, totalW - 80);
+        if (!v.initialized) {
+          v.initialized = true;
+          v.body.setPosition(destX, floorY);
+          v.targetX = destX;
+          v.path = [];
+        } else {
+          // Walk smoothly along the deck and ride Transit Lifts vertically instead of teleporting!
+          const sameDeck = Math.abs(v.body.y - floorY) < 28;
+          if (sameDeck) {
+            v.path = [{ x: destX, y: floorY }];
+          } else {
+            const shaftX = this.findVerticalShaftX(s, v.body.x, destX);
+            v.path = [
+              { x: shaftX, y: v.body.y },
+              { x: shaftX, y: floorY, vertical: true },
+              { x: destX, y: floorY },
+            ];
+          }
+          v.targetX = destX;
+          v.pauseUntil = 0;
+        }
       }
       v.body.setVisible(!c.away);
       const ko = c.health <= 0;
@@ -592,10 +658,17 @@ export class StationScene extends Phaser.Scene {
     const aura = this.add.graphics();
     const shadow = this.add.ellipse(0, 1, 24, 7, 0x000000, 0.45);
     const fallback = this.add.graphics();
-    let img: Phaser.GameObjects.Image | null = null;
+    let rig: CrewRig | null = null;
     if (this.hasValidTexture(artKey)) {
-      // Crisp 192x240 transparent Nano Banana cutout anchored at boots (origin 0.5, 0.98) -> ~64px tall!
-      img = this.add.image(0, 0, artKey).setOrigin(0.5, 0.98).setScale(0.275);
+      // 6-part articulated Nano Banana skeleton (frame 0=head, 1=torso, 2=armBack, 3=armFront, 4=legBack, 5=legFront)
+      const armBack  = this.add.image(20, -149, artKey, 2).setOrigin(0.5, 0.25);
+      const legBack  = this.add.image(12, -87,  artKey, 4).setOrigin(0.5, 0.1875);
+      const legFront = this.add.image(-12, -87, artKey, 5).setOrigin(0.5, 0.1875);
+      const torso    = this.add.image(0, -87,   artKey, 1).setOrigin(0.5, 0.75);
+      const head     = this.add.image(-1, -165, artKey, 0).setOrigin(0.5, 0.75);
+      const armFront = this.add.image(-20, -149, artKey, 3).setOrigin(0.5, 0.25);
+      const root = this.add.container(0, 0, [armBack, legBack, legFront, torso, head, armFront]).setScale(0.275);
+      rig = { root, armBack, legBack, legFront, torso, head, armFront };
     } else {
       drawCrewFallback(fallback, c, 0, false);
     }
@@ -608,18 +681,23 @@ export class StationScene extends Phaser.Scene {
       fontFamily: 'Chakra Petch, system-ui, sans-serif', fontSize: '11px', fontStyle: 'bold', color: '#ffe066',
       stroke: '#05070f', strokeThickness: 4,
     }).setOrigin(0.5).setVisible(c.pendingLevelUps > 0);
-    const children: Phaser.GameObjects.GameObject[] = img
-      ? [aura, shadow, img, gearFx, hpBar, name, lvlBadge]
+    const children: Phaser.GameObjects.GameObject[] = rig
+      ? [aura, shadow, rig.root, gearFx, hpBar, name, lvlBadge]
       : [aura, shadow, fallback, gearFx, hpBar, name, lvlBadge];
     const body = this.add.container(0, 0, children).setDepth(10);
-    return { body, aura, shadow, img, fallback, gearFx, hpBar, name, lvlBadge, targetX: 0, pauseUntil: 0, walkPhase: 0, facing: 1, roomKey: '', artKey };
+    return {
+      body, aura, shadow, rig, fallback, gearFx, hpBar, name, lvlBadge,
+      targetX: 0, pauseUntil: 0, walkPhase: 0, facing: 1, roomKey: '', artKey,
+      initialized: false, path: [],
+    };
   }
 
-  /** Animates Nano Banana crew walking smoothly, wearing breach helmets, holding glowing gear, and level-up auras! */
+  /** Animates articulated arms, legs, torso, and head for walking, working, fighting, and level-up celebrations! */
   private animateCrew(time: number, dt: number) {
     const s = this.store.state;
     const timeSec = time / 1000;
     const showNames = this.cameras.main.zoom >= 0.92 * this.dpr;
+    const lerp = Math.min(1, (dt / 1000) * 14);
 
     for (const c of s.crew) {
       const v = this.crew.get(c.id);
@@ -629,11 +707,10 @@ export class StationScene extends Phaser.Scene {
       const inBreach = !!room.breach;
       const fighting = s.boarders?.roomId === room.id;
 
-      if (this.dragCrew?.id !== c.id && rv) {
+      if (this.dragCrew?.id !== c.id && rv && v.path.length === 0) {
         v.body.y = rv.floorY;
       }
 
-      // Clean Fallout Shelter feel: names appear crisply when zoomed in (always hidden when zoomed far out unless level-up!)
       v.name.setAlpha(showNames ? 0.95 : 0);
 
       // Pulsating golden aura when ready to level up!
@@ -646,40 +723,111 @@ export class StationScene extends Phaser.Scene {
       }
 
       let walking = false;
+      let ridingLift = false;
+      const totalW = ROOM_W * (room.width ?? 1);
       if (c.health > 0 && this.dragCrew?.id !== c.id) {
-        if (time >= v.pauseUntil) {
+        if (v.path.length > 0) {
+          const wp = v.path[0];
+          const dx = wp.x - v.body.x;
+          const dy = wp.y - v.body.y;
+          const dist = Math.hypot(dx, dy);
+          const stepSpeed = (wp.vertical ? 115 : 88) * (dt / 1000);
+          if (dist <= stepSpeed + 1.5) {
+            v.body.setPosition(wp.x, wp.y);
+            v.path.shift();
+          } else {
+            v.body.x += (dx / dist) * stepSpeed;
+            v.body.y += (dy / dist) * stepSpeed;
+            if (wp.vertical) {
+              ridingLift = true;
+            } else {
+              walking = true;
+              v.facing = Math.sign(dx) || 1;
+              v.walkPhase += (dt / 1000) * 12.5;
+            }
+          }
+        } else if (time >= v.pauseUntil) {
           const dx = v.targetX - v.body.x;
           if (Math.abs(dx) < 2) {
-            v.targetX = cellX(room.col) + 40 + Math.random() * (ROOM_W - 80);
+            v.targetX = cellX(room.col) + 40 + Math.random() * Math.max(20, totalW - 80);
             v.pauseUntil = time + 1200 + Math.random() * 2800;
           } else {
             walking = true;
-            const speed = (c.roomId === null ? 16 : 24) * (dt / 1000);
+            const speed = (c.roomId === null ? 18 : 26) * (dt / 1000);
             v.body.x += Math.sign(dx) * Math.min(Math.abs(dx), speed);
             v.facing = Math.sign(dx) || 1;
-            v.walkPhase += (dt / 1000) * 10;
+            v.walkPhase += (dt / 1000) * 9.2;
           }
         }
       }
 
-      const bob = walking ? Math.abs(Math.sin(v.walkPhase)) * 3.2 : Math.sin(timeSec * 2.2 + c.id) * 0.7;
-      const tilt = walking ? Math.sin(v.walkPhase) * 3.8 : 0;
+      // Glowing glass Transit Lift cab around crew member while riding between decks!
+      if (ridingLift) {
+        v.aura.fillStyle(0x38bdf8, 0.22).fillRoundedRect(-22, -74, 44, 78, 6);
+        v.aura.lineStyle(2, 0x7fdbff, 0.92).strokeRoundedRect(-22, -74, 44, 78, 6);
+        v.aura.fillStyle(0xffe066, 0.9).fillRect(-12, -71, 24, 3);
+      }
 
-      if (v.img) {
-        v.img.setFlipX(v.facing < 0);
-        v.img.setY(-bob);
-        v.img.setAngle(tilt);
-        // Subtle breathing squash-and-stretch
-        const sy = 0.275 * (1 + (walking ? Math.cos(v.walkPhase * 2) * 0.025 : Math.sin(timeSec * 2.2 + c.id) * 0.012));
-        v.img.setScale(0.275, sy);
+      // Compute smooth target joint angles (degrees) for every limb!
+      let legF = 0, legB = 0, armF = 0, armB = 0, torsoA = 0, headA = 0, bob = 0;
+      if (c.health <= 0) {
+        // Knocked out
+        armF = -20; armB = 20;
+      } else if (walking) {
+        const sw = Math.sin(v.walkPhase);
+        legF = sw * 30;
+        legB = -sw * 30;
+        armF = -sw * 28;
+        armB = sw * 26;
+        torsoA = 3.5 + Math.sin(v.walkPhase * 2) * 1.5;
+        headA = -2.5 + Math.sin(v.walkPhase * 2) * 2.2;
+        bob = Math.abs(Math.sin(v.walkPhase)) * 2.8;
+      } else if (fighting) {
+        legF = 12; legB = -14;
+        armF = -70 + Math.sin(timeSec * 14 + c.id) * 6;
+        armB = -42;
+        torsoA = 5; headA = -4;
+      } else if (c.pendingLevelUps > 0) {
+        // Happy celebratory arms-up wave!
+        const wave = Math.sin(timeSec * 7 + c.id) * 14;
+        armF = -132 + wave;
+        armB = -132 - wave;
+        headA = Math.sin(timeSec * 3.5 + c.id) * 5;
+        bob = Math.abs(Math.sin(timeSec * 4.5 + c.id)) * 2.5;
+      } else if (c.roomId !== null) {
+        // Actively working at station (repairing, tending, typing)
+        const work = Math.sin(timeSec * 4.2 + c.id * 1.7);
+        armF = -26 + work * 16;
+        armB = -14 + Math.cos(timeSec * 3.4 + c.id) * 10;
+        headA = Math.sin(timeSec * 1.5 + c.id) * 4.5;
+        bob = Math.sin(timeSec * 2.4 + c.id) * 0.6;
+      } else {
+        // Relaxed idle breathing
+        const breathe = Math.sin(timeSec * 2.1 + c.id);
+        armF = breathe * 3.5;
+        armB = -breathe * 3.5;
+        headA = Math.sin(timeSec * 1.1 + c.id) * 3.5;
+        bob = breathe * 0.5;
+      }
+
+      if (v.rig) {
+        const r = v.rig;
+        r.root.setScale(v.facing * 0.275, 0.275);
+        r.root.setY(-bob);
+        r.legFront.angle = Phaser.Math.Linear(r.legFront.angle, legF, lerp);
+        r.legBack.angle  = Phaser.Math.Linear(r.legBack.angle,  legB, lerp);
+        r.armFront.angle = Phaser.Math.Linear(r.armFront.angle, armF, lerp);
+        r.armBack.angle  = Phaser.Math.Linear(r.armBack.angle,  armB, lerp);
+        r.torso.angle    = Phaser.Math.Linear(r.torso.angle,    torsoA, lerp);
+        r.head.angle     = Phaser.Math.Linear(r.head.angle,     headA, lerp);
       } else {
         v.fallback.setScale(v.facing, 1);
         drawCrewFallback(v.fallback, c, walking ? v.walkPhase : 0, inBreach);
       }
 
-      // Dynamic overlays on top of Nano Banana sprite: breach space helmet + equipped weapon/tool glow!
+      // Dynamic overlays: glass space helmet during hull breaches + held weapon/tool aligned to front arm!
       v.gearFx.clear();
-      if (inBreach && v.img) {
+      if (inBreach && v.rig) {
         const hy = -51 - bob;
         v.gearFx.fillStyle(0x7fdbff, 0.22).fillCircle(0, hy, 14);
         v.gearFx.lineStyle(1.8, 0xe2e8f0, 0.85).strokeCircle(0, hy, 14);
@@ -687,9 +835,14 @@ export class StationScene extends Phaser.Scene {
       }
       const held = (fighting && c.gear.weapon) ? GEAR_CATALOG[c.gear.weapon.kind]
         : (c.gear.weapon ? GEAR_CATALOG[c.gear.weapon.kind] : (c.gear.tool ? GEAR_CATALOG[c.gear.tool.kind] : null));
-      if (held && v.img) {
-        const gx = v.facing * 12;
-        const gy = -28 - bob;
+      if (held && v.rig) {
+        // Compute approximate hand position following the front arm's swing angle!
+        const rad = Phaser.Math.DegToRad(v.rig.armFront.angle);
+        const shX = v.facing * (-5.5);
+        const shY = -41 - bob;
+        const armLen = 16;
+        const gx = shX - Math.sin(rad) * armLen * v.facing;
+        const gy = shY + Math.cos(rad) * armLen;
         if (held.slot === 'weapon') {
           v.gearFx.fillStyle(0x1e293b, 1).fillRoundedRect(v.facing > 0 ? gx - 2 : gx - 10, gy - 2.5, 12, 5, 2);
           v.gearFx.fillStyle(held.color, 1).fillCircle(gx + v.facing * 9, gy, 2.8);
@@ -768,7 +921,8 @@ export class StationScene extends Phaser.Scene {
     if (!this.dragCrew || !this.hoverCell) return;
     const r = roomAt(this.store.state, this.hoverCell.col, this.hoverCell.row);
     if (!r) return;
-    this.dragHighlight.lineStyle(4, 0x4ade80, 0.95).strokeRect(cellX(r.col) + 1, cellY(r.row) + 1, ROOM_W - 2, ROOM_H - 2);
+    const totalW = ROOM_W * (r.width ?? 1);
+    this.dragHighlight.lineStyle(4, 0x4ade80, 0.95).strokeRect(cellX(r.col) + 1, cellY(r.row) + 1, totalW - 2, ROOM_H - 2);
   }
 
   private setupInput() {
@@ -939,7 +1093,7 @@ export class StationScene extends Phaser.Scene {
           : 'COLLECTED!';
       if (this.store.dispatch({ type: 'collectRoom', roomId: room.id })) {
         play(room.type === 'workshop' ? 'craft' : 'collect');
-        this.spawnBurst(cellX(room.col) + ROOM_W / 2, cellY(room.row) + 40, badgeLabel, def.glowColor);
+        this.spawnBurst(cellX(room.col) + (ROOM_W * (room.width ?? 1)) / 2, cellY(room.row) + 40, badgeLabel, def.glowColor);
         return;
       }
     }
@@ -977,7 +1131,8 @@ export class StationScene extends Phaser.Scene {
   fitCamera() {
     const s = this.store.state;
     const cam = this.cameras.main;
-    const x0 = 0, x1 = cellX(Math.max(...s.rooms.map((r) => r.col))) + ROOM_W + 40;
+    const maxColEnd = Math.max(...s.rooms.map((r) => r.col + (r.width ?? 1)));
+    const x0 = 0, x1 = cellX(maxColEnd) + 40;
     const y0 = cellY(Math.min(...s.rooms.map((r) => r.row))) - 46;
     const y1 = cellY(Math.max(...s.rooms.map((r) => r.row))) + ROOM_H + 40;
     const w = this.scale.width, h = this.scale.height;
@@ -989,7 +1144,7 @@ export class StationScene extends Phaser.Scene {
 
   focusRoom(roomId: number) {
     const r = this.store.state.rooms.find((x) => x.id === roomId);
-    if (r) this.cameras.main.pan(cellX(r.col) + ROOM_W / 2, cellY(r.row) + ROOM_H / 2 + 65, 300, 'Sine.easeInOut');
+    if (r) this.cameras.main.pan(cellX(r.col) + (ROOM_W * (r.width ?? 1)) / 2, cellY(r.row) + ROOM_H / 2 + 65, 300, 'Sine.easeInOut');
   }
 
   update(time: number, delta: number) {

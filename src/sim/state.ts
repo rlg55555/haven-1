@@ -18,7 +18,7 @@ import type {
 } from './types';
 
 /** Current save format version. */
-export const SAVE_VERSION = 3;
+export const SAVE_VERSION = 4;
 
 /** A fresh station, ready to play. `now` is the current time in ms. */
 export function newStation(now: number, seed: number, name = 'Haven-1'): StationState {
@@ -88,12 +88,13 @@ export function newStation(now: number, seed: number, name = 'Haven-1'): Station
 }
 
 /** Adds a room at a spot (no checks; actions.ts does the checking). */
-export function addRoom(s: StationState, type: RoomTypeId, col: number, row: number): Room {
+export function addRoom(s: StationState, type: RoomTypeId, col: number, row: number, width: 1 | 2 | 3 = 1): Room {
   const room: Room = {
     id: s.nextRoomId++,
     type,
     col,
     row,
+    width,
     level: 1,
     breach: null,
     harvest: 0,
@@ -209,8 +210,9 @@ export function migrate(raw: unknown): StationState {
     addLog(s, s.lastTick, 'Rescue crews patched everyone up and restocked the station. Raids no longer happen while nobody is playing.', 'rescue');
   }
 
-  // Version 3: harvests, crafting, crew levels, looks, and gear.
+  // Version 3 & 4: harvests, crafting, crew levels, looks, gear, and merged room width.
   for (const room of s.rooms) {
+    if (room.width !== 1 && room.width !== 2 && room.width !== 3) room.width = 1;
     if (typeof room.harvest !== 'number') room.harvest = 0;
     if (typeof room.harvestReady !== 'boolean') room.harvestReady = false;
     if (typeof room.rushRisk !== 'number') room.rushRisk = BASE_RUSH_RISK;
@@ -248,8 +250,22 @@ export function migrate(raw: unknown): StationState {
 // Read-only helpers (including gear & level stat calculations)
 // ---------------------------------------------------------------------------
 
+/** Finds the room occupying grid cell (col, row), accounting for 2-wide and 3-wide merged rooms. */
 export function roomAt(s: StationState, col: number, row: number): Room | undefined {
-  return s.rooms.find((r) => r.col === col && r.row === row);
+  return s.rooms.find((r) => r.row === row && col >= r.col && col < r.col + (r.width ?? 1));
+}
+
+/** True if two rooms share any orthogonally touching grid edge. */
+export function roomsTouch(a: Room, b: Room): boolean {
+  if (a.id === b.id) return false;
+  const aw = a.width ?? 1, bw = b.width ?? 1;
+  if (a.row === b.row) {
+    return a.col + aw === b.col || b.col + bw === a.col;
+  }
+  if (Math.abs(a.row - b.row) === 1) {
+    return a.col < b.col + bw && b.col < a.col + aw;
+  }
+  return false;
 }
 
 export function roomById(s: StationState, id: number | null): Room | undefined {
@@ -324,13 +340,13 @@ export function crewInRoom(s: StationState, roomId: number): CrewMember[] {
 }
 
 export function slotsFor(room: Room): number {
-  return workerSlots(ROOM_TYPES[room.type].workers, room.level);
+  return workerSlots(ROOM_TYPES[room.type].workers, room.level, room.width ?? 1);
 }
 
 /** Total beds on the station. */
 export function beds(s: StationState): number {
   let n = COMMAND_BEDS;
-  for (const r of s.rooms) if (r.type === 'quarters') n += QUARTERS_BEDS * r.level;
+  for (const r of s.rooms) if (r.type === 'quarters') n += QUARTERS_BEDS * r.level * (r.width ?? 1);
   return n;
 }
 
@@ -339,7 +355,7 @@ export function caps(s: StationState): Resources {
   const c = { ...BASE_CAPS };
   for (const r of s.rooms) {
     if (r.type !== 'storage') continue;
-    for (const [res, amt] of Object.entries(STORAGE_PER_LEVEL)) c[res as keyof Resources] += (amt ?? 0) * r.level;
+    for (const [res, amt] of Object.entries(STORAGE_PER_LEVEL)) c[res as keyof Resources] += (amt ?? 0) * r.level * (r.width ?? 1);
   }
   return c;
 }

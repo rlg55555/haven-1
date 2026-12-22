@@ -39,7 +39,8 @@ export type RoomTypeId =
   | 'storage'
   | 'lab'
   | 'security'
-  | 'workshop';
+  | 'workshop'
+  | 'lift';
 
 /** Equipment slots every crew member has. */
 export type GearSlot = 'tool' | 'weapon' | 'suit';
@@ -95,9 +96,11 @@ export interface Breach {
 export interface Room {
   id: number;
   type: RoomTypeId;
-  /** Grid position. col 0 is next to the docked ship; rows go top (0) to bottom. */
+  /** Leftmost grid column. col 0 is next to the docked ship; rows go top (0) to bottom. */
   col: number;
   row: number;
+  /** Width in grid cells (1, 2, or 3). Identical adjacent rooms of the same level merge into one wide room! */
+  width: 1 | 2 | 3;
   /** 1..3. Higher level = faster production / more storage / rarer crafting blueprints. */
   level: number;
   /** null when the hull is fine. */

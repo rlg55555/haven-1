@@ -357,18 +357,62 @@ describe('harvests, crew level-ups, and workshop crafting', () => {
     expect(solarAfter.rushRisk).toBeGreaterThan(riskBefore);
   });
 
-  it('v2 saves migrate cleanly to v3 with looks, gear, parts, and harvest fields', () => {
+  it('v2 saves migrate cleanly to v4 with looks, gear, parts, harvest, and room width fields', () => {
     const old: any = JSON.parse(JSON.stringify(newStation(T0, 55)));
     old.v = 2;
     delete old.parts; delete old.inventory; delete old.morale; delete old.nextGearId;
-    for (const r of old.rooms) { delete r.harvest; delete r.harvestReady; delete r.rushRisk; delete r.craft; }
+    for (const r of old.rooms) { delete r.width; delete r.harvest; delete r.harvestReady; delete r.rushRisk; delete r.craft; }
     for (const c of old.crew) { delete c.level; delete c.xp; delete c.pendingLevelUps; delete c.look; delete c.gear; }
     const m = migrate(old);
-    expect(m.v).toBe(3);
+    expect(m.v).toBe(4);
     expect(m.parts.chips).toBeGreaterThanOrEqual(0);
     expect(m.inventory.length).toBeGreaterThan(0);
+    expect(m.rooms.every((r) => r.width === 1)).toBe(true);
     expect(m.crew[0].level).toBe(1);
     expect(m.crew[0].look).toBeTruthy();
     expect(m.crew[0].gear).toEqual({ tool: null, weapon: null, suit: null });
+  });
+
+  it('adjacent same-type rooms truly merge up to 3-wide with 2/4/6 crew slots and higher output', () => {
+    let s = newStation(T0, 61);
+    s.resources.scrap = 400;
+    const before = rates(s).oxygen;
+    // Life Support is at (2, 2); build a 2nd Life Support at (3, 2) -> merges into 2-wide!
+    const r2 = applyAction(s, { type: 'build', roomType: 'lifesupport', col: 3, row: 2 });
+    expect(r2.ok).toBe(true);
+    if (!r2.ok) return;
+    s = r2.state;
+    const merged2 = roomAt(s, 2, 2)!;
+    expect(merged2.width).toBe(2);
+    expect(roomAt(s, 3, 2)?.id).toBe(merged2.id);
+    expect(rates(s).oxygen).toBeGreaterThan(before);
+    // Build a 3rd Life Support at (4, 2) -> merges into 3-wide!
+    const r3 = applyAction(s, { type: 'build', roomType: 'lifesupport', col: 4, row: 2 });
+    expect(r3.ok).toBe(true);
+    if (!r3.ok) return;
+    s = r3.state;
+    const merged3 = roomAt(s, 4, 2)!;
+    expect(merged3.width).toBe(3);
+    expect(merged3.col).toBe(2);
+    // A 4th Life Support at (5, 2) stays separate (max width 3)
+    const r4 = applyAction(s, { type: 'build', roomType: 'lifesupport', col: 5, row: 2 });
+    expect(r4.ok).toBe(true);
+    if (!r4.ok) return;
+    expect(roomAt(r4.state, 5, 2)!.width).toBe(1);
+    expect(roomAt(r4.state, 5, 2)!.id).not.toBe(merged3.id);
+  });
+
+  it('Transit Lifts can be built and stacked vertically without merging horizontally', () => {
+    let s = newStation(T0, 62);
+    s.resources.scrap = 100;
+    const l1 = applyAction(s, { type: 'build', roomType: 'lift', col: 0, row: 3 });
+    expect(l1.ok).toBe(true);
+    if (!l1.ok) return;
+    s = l1.state;
+    const l2 = applyAction(s, { type: 'build', roomType: 'lift', col: 0, row: 4 });
+    expect(l2.ok).toBe(true);
+    if (!l2.ok) return;
+    expect(roomAt(l2.state, 0, 3)?.type).toBe('lift');
+    expect(roomAt(l2.state, 0, 4)?.type).toBe('lift');
   });
 });

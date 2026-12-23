@@ -1,9 +1,9 @@
 /**
- * art.ts — Haven-1 orbital exterior hull, live atmospheric overlays for Nano Banana rooms,
- * matching cutaway fallbacks for any room still awaiting generated art, and space backdrops.
+ * art.ts — Haven-1 high-contrast 3D room palettes, procedural World3D wall/floor/ceiling
+ * textures, exterior orbital hull, flat Canvas fallback, crew portrait mapping, and space backdrops.
  */
 import Phaser from 'phaser';
-import { GEAR_CATALOG, HAIR_COLORS, ROOM_TYPES, SKIN_TONES, roomAt } from '../sim';
+import { GEAR_CATALOG, HAIR_COLORS, SKIN_TONES, roomAt } from '../sim';
 import type { CrewMember, RoomTypeId, StationState } from '../sim';
 
 type G = Phaser.GameObjects.Graphics;
@@ -16,11 +16,47 @@ export function shade(c: number, f: number): number {
   return (r << 16) | (g << 8) | b;
 }
 
+const hex = (c: number) => `#${(c & 0xffffff).toString(16).padStart(6, '0')}`;
+const shHex = (c: number, f: number) => hex(shade(c, f));
+
+/**
+ * High-contrast 12-room palette matching GRAPHICS-PROMPT.md item 13 & 14:
+ * - Bright rooms with light panels: Life Support, Water Recycler, Lab, Hydroponics, Quarters, Workshop.
+ * - Dark rooms: Command Deck, Security Post, Refinery, Salvage Bay, Storage, Solar Array.
+ * Back wall is lightest, side walls darker (~0.72x), ceiling darkest (~0.42x), floor clearly distinct.
+ */
+export interface RoomPalette3D {
+  wall: number;
+  floor: number;
+  trim: number;
+  accent: number;
+  bright: boolean;
+}
+
+export const ROOM_PALETTES: Record<RoomTypeId, RoomPalette3D> = {
+  command:     { wall: 0x3a4f6b, floor: 0x25324a, trim: 0x182236, accent: 0x5fd4ff, bright: false },
+  lifesupport: { wall: 0xe4ecec, floor: 0x9fb2b8, trim: 0x3c5058, accent: 0x2fb8b0, bright: true },
+  security:    { wall: 0x3a3c46, floor: 0x1f2026, trim: 0x121318, accent: 0xff4a52, bright: false },
+  water:       { wall: 0xbcd4e4, floor: 0x5f7f96, trim: 0x2a4256, accent: 0x38a0f0, bright: true },
+  lab:         { wall: 0xdcd8e8, floor: 0x8a84a4, trim: 0x3b3654, accent: 0x9a7cf0, bright: true },
+  hydro:       { wall: 0xe2ebdc, floor: 0x7f967a, trim: 0x33472f, accent: 0x58c858, bright: true },
+  quarters:    { wall: 0xd9c7a6, floor: 0x8c6a48, trim: 0x4a3626, accent: 0xffc873, bright: true },
+  workshop:    { wall: 0xe6d9c8, floor: 0x937c66, trim: 0x47382c, accent: 0xe8742c, bright: true },
+  refinery:    { wall: 0x4a3a32, floor: 0x2b2422, trim: 0x1a1514, accent: 0xff8a3c, bright: false },
+  salvage:     { wall: 0x4b5058, floor: 0x2c3036, trim: 0x181b1f, accent: 0xffb347, bright: false },
+  storage:     { wall: 0x59604a, floor: 0x34382c, trim: 0x1e2119, accent: 0xd6e06a, bright: false },
+  solar:       { wall: 0x4a4436, floor: 0x2d2920, trim: 0x1a1712, accent: 0xffd84a, bright: false },
+  lift:        { wall: 0x243044, floor: 0x162030, trim: 0x0f1724, accent: 0x38bdf8, bright: false },
+};
+
+/** Rooms that currently have finished Part 1 straight-on 1280x720 back-wall art in public/art/rooms/. */
+export const FINISHED_3D_ROOMS: ReadonlySet<RoomTypeId> = new Set<RoomTypeId>([
+  'command', 'lifesupport', 'security',
+]);
+
 /**
  * Deterministic 1..14 index mapping each crew member to a full-body Nano Banana rig & portrait:
- * 01..08 = female Nano Banana rigs, 09..14 = 6 unique male Nano Banana rigs (diverse ages, builds & ethnicities)!
- * Matches male names to male sprites and female names to female sprites, spreading indices evenly so
- * consecutive crew of the same gender get distinct faces, ages, ethnicities, and body shapes!
+ * 01..08 = female Nano Banana rigs, 09..14 = 6 unique male Nano Banana rigs (diverse ages, builds & ethnicities).
  */
 const MALE_NAME_LIST = ['Bo', 'Dev', 'Eli', 'Gus', 'Ivo', 'Jax', 'Leo', 'Nico', 'Rex', 'Sol', 'Uri', 'Zed'];
 const FEMALE_NAME_LIST = ['Ada', 'Cass', 'Hana', 'Kira', 'Mira', 'Oona', 'Tess', 'Vera', 'Yuki'];
@@ -29,12 +65,12 @@ export function crewArtIndex(c: Pick<CrewMember, 'id' | 'name'>): number {
   const first = (c.name ?? '').split(' ')[0];
   const mIdx = MALE_NAME_LIST.indexOf(first);
   const fIdx = FEMALE_NAME_LIST.indexOf(first);
-  if (mIdx >= 0) return 9 + ((mIdx + c.id) % 6); // 9..14 spread cleanly across all 6 diverse male builds!
+  if (mIdx >= 0) return 9 + ((mIdx + c.id) % 6); // 9..14
   if (fIdx >= 0) return 1 + ((fIdx + c.id) % 8); // 1..8
   return c.id % 2 === 1 ? (9 + (c.id % 6)) : (1 + (c.id % 8));
 }
 
-/** Per-character body height/build multiplier so crew visibly vary in stature (kid mechanic vs heavy security vs tall scientist). */
+/** Per-character body height/build multiplier so crew visibly vary in stature. */
 export function crewBodyScale(artIdx: number): number {
   switch (artIdx) {
     case 9:  return 1.03; // Older stocky Chief Engineer
@@ -53,47 +89,264 @@ export function crewPortraitUrl(c: Pick<CrewMember, 'id' | 'name'>): string {
   return `./art/crew/portrait-crew-${n}.png`;
 }
 
-/** Perspective box corners for a deep 2.5D/3D cutaway room diorama. */
-export interface RoomBox3D {
-  w: number;
-  h: number;
-  bx0: number;
-  by0: number;
-  bx1: number;
-  by1: number;
-  ox: number;
-  oy: number;
+/** Creates a procedural canvas texture once (shared across all rooms of the same type for minimal draw calls). */
+function makeCanvasTex(scene: Phaser.Scene, key: string, w: number, h: number, draw: (g: CanvasRenderingContext2D, w: number, h: number) => void) {
+  if (scene.textures.exists(key)) return;
+  const tex = scene.textures.createCanvas(key, w, h);
+  if (!tex) return;
+  const ctx = tex.getContext();
+  draw(ctx, w, h);
+  tex.refresh();
 }
 
-export function computeRoomBox3D(w: number, h: number, ox: number, oy: number): RoomBox3D {
-  // Deep architectural perspective recess: inner walls swing wide open as you pan across the station!
-  const ix = Math.min(32, w * 0.145);
-  const iy = 18;
-  const px = -ox * 26;
-  const py = -oy * 15;
-  const maxSide = Math.min(58, w * 0.30);
-  const bx0 = Phaser.Math.Clamp(ix + px, 4, maxSide);
-  const bx1 = Phaser.Math.Clamp(w - ix + px, w - maxSide, w - 4);
-  const by0 = Phaser.Math.Clamp(iy + py, 3, 35);
-  const by1 = Phaser.Math.Clamp(h - iy + py, h - 35, h - 3);
-  return { w, h, bx0, by0, bx1, by1, ox, oy };
-}
+/**
+ * Generates shared crisp, high-contrast World3D textures for every room type:
+ * - Side wall (`w3d_side_<type>`): darker than back wall, crisp panel ribs & recessed airlock door with accent light.
+ * - Floor (`w3d_floor_<type>`): clearly distinct deck color with sharp tile grid lines.
+ * - Ceiling (`w3d_ceil_<type>`): darkest surface with structural ribs & bright white recessed LED panels.
+ * - Placeholder flat back wall (`w3d_back_<type>`): clean straight-on paneled wall for non-finished rooms in Part 1.
+ * - Equipment housing (`w3d_equip_<type>`): crisp high-contrast cabinet/console plating with accent trim.
+ */
+export function ensureRoom3DTextures(scene: Phaser.Scene) {
+  const types = Object.keys(ROOM_PALETTES) as RoomTypeId[];
+  for (const type of types) {
+    const p = ROOM_PALETTES[type];
 
-function quad(g: G, x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, x3: number, y3: number, color: number, alpha = 1) {
-  g.fillStyle(color, alpha);
-  g.beginPath();
-  g.moveTo(x0, y0);
-  g.lineTo(x1, y1);
-  g.lineTo(x2, y2);
-  g.lineTo(x3, y3);
-  g.closePath();
-  g.fillPath();
+    // 1. Placeholder straight-on flat back wall (used for non-Part-1 rooms & fallback if image fails)
+    makeCanvasTex(scene, `w3d_back_${type}`, 512, 256, (g, w, h) => {
+      if (type === 'lift') {
+        g.fillStyle = shHex(p.wall, 0.85);
+        g.fillRect(0, 0, w, h);
+        // Vertical lift track rails & safety rungs
+        g.fillStyle = shHex(p.trim, 0.9);
+        g.fillRect(w * 0.14, 0, w * 0.72, h);
+        g.strokeStyle = shHex(p.wall, 1.25);
+        g.lineWidth = 4;
+        for (let y = 24; y < h; y += 36) {
+          g.beginPath(); g.moveTo(w * 0.24, y); g.lineTo(w * 0.76, y); g.stroke();
+        }
+        g.fillStyle = hex(p.accent);
+        g.fillRect(w * 0.21, 0, 8, h);
+        g.fillRect(w * 0.79 - 8, 0, 8, h);
+        g.fillStyle = '#ffffff';
+        g.fillRect(w * 0.21 + 2, 0, 3, h);
+        g.fillRect(w * 0.79 - 5, 0, 3, h);
+        return;
+      }
+      // Main bright/dark back wall surface + darker lower dado band
+      g.fillStyle = hex(p.wall);
+      g.fillRect(0, 0, w, h);
+      g.fillStyle = shHex(p.wall, 0.80);
+      g.fillRect(0, Math.round(h * 0.67), w, h);
+      // Clean vertical structural bulkhead panel seams (4 bays)
+      g.strokeStyle = shHex(p.wall, 0.58);
+      g.lineWidth = 3;
+      const bay = w / 4;
+      for (let i = 0; i < 4; i++) {
+        g.strokeRect(i * bay + 1.5, 1.5, bay - 3, Math.round(h * 0.67) - 3);
+      }
+      // Horizontal accent stripe
+      g.fillStyle = hex(p.accent);
+      g.fillRect(0, Math.round(h * 0.65), w, 6);
+      // Recessed upper viewport / technical panel frame
+      g.fillStyle = hex(p.trim);
+      g.fillRect(Math.round(w * 0.34), Math.round(h * 0.14), Math.round(w * 0.32), Math.round(h * 0.34));
+      g.fillStyle = '#091126';
+      g.fillRect(Math.round(w * 0.355), Math.round(h * 0.17), Math.round(w * 0.29), Math.round(h * 0.28));
+      g.fillStyle = '#dbeafe';
+      for (let s = 0; s < 18; s++) {
+        g.fillRect(Math.round(w * 0.365) + (s * 41) % Math.round(w * 0.27), Math.round(h * 0.19) + (s * 23) % Math.round(h * 0.24), 2, 2);
+      }
+      // Two bright crisp wall indicator strips
+      g.fillStyle = '#ffffff';
+      g.fillRect(Math.round(w * 0.08), Math.round(h * 0.14), Math.round(w * 0.14), 5);
+      g.fillRect(Math.round(w * 0.78), Math.round(h * 0.14), Math.round(w * 0.14), 5);
+    });
+
+    // 2. Side wall: visibly darker (~0.70x) than back wall so room depth pops immediately!
+    makeCanvasTex(scene, `w3d_side_${type}`, 256, 256, (g, w, h) => {
+      g.fillStyle = shHex(p.wall, 0.70);
+      g.fillRect(0, 0, w, h);
+      // Lower dado band matching back wall height
+      g.fillStyle = shHex(p.wall, 0.56);
+      g.fillRect(0, Math.round(h * 0.67), w, h);
+      // Vertical structural bulkhead bays
+      g.strokeStyle = shHex(p.wall, 0.40);
+      g.lineWidth = 4;
+      g.strokeRect(2, 2, 82, h - 4);
+      g.strokeRect(172, 2, 82, h - 4);
+      // Horizontal accent stripe
+      g.fillStyle = shHex(p.accent, 0.85);
+      g.fillRect(0, Math.round(h * 0.65), w, 5);
+      // Recessed corridor bulkhead door in the center of the side wall
+      g.fillStyle = hex(p.trim);
+      g.fillRect(82, Math.round(h * 0.24), 92, Math.round(h * 0.76));
+      g.fillStyle = shHex(p.trim, 1.55);
+      g.fillRect(92, Math.round(h * 0.30), 72, Math.round(h * 0.70));
+      // Center seam on double sliding airlock door
+      g.strokeStyle = hex(p.trim);
+      g.lineWidth = 3;
+      g.beginPath(); g.moveTo(128, Math.round(h * 0.30)); g.lineTo(128, h); g.stroke();
+      // Crisp glowing accent bar above door
+      g.fillStyle = hex(p.accent);
+      g.fillRect(94, Math.round(h * 0.26), 68, 5);
+    });
+
+    // 3. Floor: distinct deck material & crisp tile grid lines
+    makeCanvasTex(scene, `w3d_floor_${type}`, 512, 256, (g, w, h) => {
+      g.fillStyle = hex(p.floor);
+      g.fillRect(0, 0, w, h);
+      // Subtle alternating deck plate tone for crisp industrial texture
+      g.fillStyle = shHex(p.floor, 0.92);
+      for (let r = 0; r < 4; r++) {
+        for (let c = 0; c < 8; c++) {
+          if ((r + c) % 2 === 0) g.fillRect(c * 64, r * 64, 64, 64);
+        }
+      }
+      g.strokeStyle = shHex(p.floor, 0.62);
+      g.lineWidth = 3;
+      for (let c = 0; c < 8; c++) {
+        for (let r = 0; r < 4; r++) {
+          g.strokeRect(c * 64 + 1.5, r * 64 + 1.5, 61, 61);
+        }
+      }
+      // Subtle safety trim line near front corridor edge
+      g.fillStyle = shHex(p.accent, 0.55);
+      g.fillRect(0, h - 10, w, 4);
+    });
+
+    // 4. Ceiling: darkest surface (~0.40x) with sharp structural ribs and bright white recessed LED light bars
+    makeCanvasTex(scene, `w3d_ceil_${type}`, 512, 256, (g, w, h) => {
+      g.fillStyle = shHex(p.wall, 0.40);
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = shHex(p.wall, 0.22);
+      g.lineWidth = 5;
+      for (let c = 0; c < 4; c++) {
+        g.strokeRect(c * 128 + 2.5, 2.5, 123, h - 5);
+      }
+      // Recessed light housings + bright white overhead panels
+      for (const lx of [56, 296]) {
+        g.fillStyle = hex(p.trim);
+        g.fillRect(lx - 6, 102, 172, 42);
+        g.fillStyle = '#ffffff';
+        g.fillRect(lx, 108, 160, 30);
+        g.fillStyle = hex(p.accent);
+        g.fillRect(lx, 106, 160, 3);
+      }
+    });
+
+    // 5. Contrasting equipment unit texture (stands out cleanly against both light and dark walls!)
+    makeCanvasTex(scene, `w3d_equip_${type}`, 128, 128, (g, w, h) => {
+      const bodyCol = p.bright ? shHex(p.trim, 1.35) : shHex(p.trim, 1.95);
+      g.fillStyle = bodyCol;
+      g.fillRect(0, 0, w, h);
+      // Crisp beveled inset face
+      g.fillStyle = p.bright ? shHex(p.trim, 1.1) : shHex(p.trim, 1.45);
+      g.fillRect(10, 12, w - 20, h - 24);
+      // Louver vent slits
+      g.fillStyle = hex(p.trim);
+      for (let vy = 22; vy <= 58; vy += 9) g.fillRect(20, vy, w - 40, 4);
+      // Accent frame border & status lamp
+      g.strokeStyle = hex(p.accent);
+      g.lineWidth = 5;
+      g.strokeRect(3, 3, w - 6, h - 6);
+      g.fillStyle = hex(p.accent);
+      g.fillRect(20, h - 28, 28, 8);
+      g.fillStyle = '#ffffff';
+      g.fillRect(56, h - 28, 12, 8);
+    });
+  }
+
+  // Shared emissive display screen textures for the 3 Part 1 finished rooms (used with setLighting(false))
+  makeCanvasTex(scene, 'w3d_screen_command', 256, 128, (g, w, h) => {
+    g.fillStyle = '#071c2e';
+    g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#5fd4ff';
+    g.lineWidth = 4;
+    g.strokeRect(3, 3, w - 6, h - 6);
+    // Crisp orbital trajectory arcs + radar rings
+    g.strokeStyle = '#38bdf8';
+    g.lineWidth = 2.5;
+    g.beginPath(); g.arc(w * 0.34, h * 0.52, 34, 0, Math.PI * 2); g.stroke();
+    g.beginPath(); g.arc(w * 0.34, h * 0.52, 18, 0, Math.PI * 2); g.stroke();
+    g.fillStyle = '#7fdbff';
+    g.beginPath(); g.arc(w * 0.34, h * 0.52, 5, 0, Math.PI * 2); g.fill();
+    // Clean telemetry bars on right
+    for (let i = 0; i < 4; i++) {
+      g.fillStyle = i === 1 ? '#ffe066' : '#5fd4ff';
+      g.fillRect(w * 0.56, 22 + i * 23, (0.20 + (i % 3) * 0.08) * w, 11);
+    }
+  });
+
+  makeCanvasTex(scene, 'w3d_screen_lifesupport', 256, 128, (g, w, h) => {
+    g.fillStyle = '#072a2e';
+    g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#2fb8b0';
+    g.lineWidth = 4;
+    g.strokeRect(3, 3, w - 6, h - 6);
+    // Clean waveform & O2 level columns
+    g.strokeStyle = '#5eead4';
+    g.lineWidth = 3;
+    g.beginPath();
+    for (let x = 14; x < w * 0.58; x += 6) {
+      const y = h * 0.5 + Math.sin(x * 0.09) * 20;
+      if (x === 14) g.moveTo(x, y); else g.lineTo(x, y);
+    }
+    g.stroke();
+    for (let i = 0; i < 3; i++) {
+      g.fillStyle = '#99f6e4';
+      const bh = 38 + i * 16;
+      g.fillRect(w * 0.64 + i * 24, h - 18 - bh, 15, bh);
+    }
+  });
+
+  makeCanvasTex(scene, 'w3d_screen_security', 256, 128, (g, w, h) => {
+    g.fillStyle = '#26090c';
+    g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#ff4a52';
+    g.lineWidth = 4;
+    g.strokeRect(3, 3, w - 6, h - 6);
+    // Tactical perimeter crosshair & alert sectors
+    g.strokeStyle = '#ff6b6b';
+    g.lineWidth = 2.5;
+    g.beginPath(); g.arc(w * 0.32, h * 0.5, 32, 0, Math.PI * 2); g.stroke();
+    g.beginPath(); g.moveTo(w * 0.32 - 38, h * 0.5); g.lineTo(w * 0.32 + 38, h * 0.5); g.stroke();
+    g.beginPath(); g.moveTo(w * 0.32, h * 0.5 - 38); g.lineTo(w * 0.32, h * 0.5 + 38); g.stroke();
+    g.fillStyle = '#ff4a52';
+    g.fillRect(w * 0.56, 22, w * 0.34, 16);
+    g.fillStyle = '#facc15';
+    g.fillRect(w * 0.56, 52, w * 0.24, 14);
+    g.fillStyle = '#ef4444';
+    g.fillRect(w * 0.56, 80, w * 0.30, 14);
+  });
+
+  // Crisp glowing O2 fluid column texture for Life Support cylinders
+  makeCanvasTex(scene, 'w3d_o2_tank', 128, 256, (g, w, h) => {
+    const grad = g.createLinearGradient(0, 0, w, 0);
+    grad.addColorStop(0, '#0f766e');
+    grad.addColorStop(0.35, '#2dd4bf');
+    grad.addColorStop(0.55, '#ccfbf1');
+    grad.addColorStop(0.85, '#14b8a6');
+    grad.addColorStop(1, '#0f766e');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, w, h);
+    g.fillStyle = 'rgba(255,255,255,0.65)';
+    for (let i = 0; i < 14; i++) {
+      g.beginPath();
+      g.arc(16 + (i * 37) % (w - 32), 20 + (i * 43) % (h - 40), 3 + (i % 3) * 2, 0, Math.PI * 2);
+      g.fill();
+    }
+    // Horizontal containment rings
+    g.fillStyle = '#263840';
+    g.fillRect(0, 0, w, 18);
+    g.fillRect(0, h - 18, w, 18);
+    g.fillRect(0, Math.round(h * 0.5) - 4, w, 8);
+  });
 }
 
 /**
  * Draws the outer orbital space-station hull silhouette hugging all built rooms:
- * heavy dark armored perimeter plates, exterior truss wings, antennas, solar fins,
- * docking collar, and blinking orbital navigation beacons.
+ * heavy dark armored perimeter plates, antennas, solar fins, lift domes, and blinking beacons.
  */
 export function drawStationHull(
   g: G,
@@ -110,7 +363,6 @@ export function drawStationHull(
   const pad = 12;
   const blink = Math.sin(timeSec * 3.2) > 0.25;
 
-  // 1. Exterior hull backing plates around every occupied cell (handles 1x, 2x, 3x merged rooms & lifts!)
   for (const r of s.rooms) {
     const span = r.width ?? 1;
     for (let dx = 0; dx < span; dx++) {
@@ -160,7 +412,6 @@ export function drawStationHull(
         for (let k = -40; k <= 40; k += 16) g.lineBetween(sx + k, y - pad - 38, sx + k, y - pad - 22);
       }
       if (!hasTop && r.type === 'lift') {
-        // Lift pulley motor dome on top of a Transit Lift column
         g.fillStyle(0x1e293b, 1).fillRoundedRect(x + roomW * 0.25, y - pad - 14, roomW * 0.5, 14, 5);
         g.fillStyle(0x38bdf8, 0.85).fillRect(x + roomW * 0.35, y - pad - 9, roomW * 0.3, 4);
       }
@@ -173,401 +424,16 @@ export function drawStationHull(
 }
 
 /**
- * Draws a true deep 3D recessed perspective box shell (angled side walls with airlock hatches,
- * vaulted ceiling with overhead lighting & zero-G grab-rails, grated floor deck with converging ribs,
- * mounted ISS-style cyan foot-holds on floor/ceiling/walls, and live zero-G room atmosphere!)
- * seamlessly framing the recessed Nano Banana room interior!
+ * Simple flat room fallback used ONLY when WebGL is unavailable (Canvas renderer).
  */
-export function drawRoomAtmosphereOverlay(
-  g: G,
-  type: RoomTypeId,
-  box: RoomBox3D,
-  timeSec: number,
-  active: boolean,
-  powered: boolean,
-  hasLeftNeighbor: boolean,
-  hasRightNeighbor: boolean,
-  span = 1,
-) {
-  const { w, h, bx0, by0, bx1, by1 } = box;
-  const bw = bx1 - bx0;
-  const bh = by1 - by0;
-  const def = ROOM_TYPES[type];
-  const pulse = 0.5 + 0.5 * Math.sin(timeSec * 2.8);
-  const dim = powered ? 1 : 0.42;
-
-  g.clear();
-
-  // Helper: interpolate along the 3D depth axis (t=0 at front cutaway frame, t=1 at recessed back wall)
-  const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-
-  if (type === 'lift') {
-    // 3D recessed vertical Zero-G Transfer Tube bevels
-    const wallCol = shade(0x16243a, dim);
-    quad(g, 0, 0, bx0 * 0.65, by0 * 0.5, bx0 * 0.65, h - (h - by1) * 0.5, 0, h, wallCol, 0.92);
-    quad(g, w, 0, w - (w - bx1) * 0.65, by0 * 0.5, w - (w - bx1) * 0.65, h - (h - by1) * 0.5, w, h, shade(wallCol, 0.85), 0.92);
-    g.lineStyle(1.5, 0x38bdf8, 0.45 + 0.25 * pulse)
-      .lineBetween(bx0 * 0.65, 0, bx0 * 0.65, h)
-      .lineBetween(w - (w - bx1) * 0.65, 0, w - (w - bx1) * 0.65, h);
-    return;
-  }
-
-  // Room-themed 3D architectural bulkhead palette (distinct per room!)
-  const wallBase = shade(def.wallColor, 1.15 * dim);
-  const wallLeft = shade(wallBase, 1.08);
-  const wallRight = shade(wallBase, 0.86);
-  const ceilCol = shade(def.wallColor, 0.72 * dim);
-  const floorCol = shade(def.wallColor, 0.96 * dim);
-  const accentCol = shade(def.color, dim);
-  const glowCol = powered ? def.glowColor : 0x334155;
-
-  // 1. OPAQUE 3D PERSPECTIVE CEILING, FLOOR & SIDE WALL TRAPEZOIDS connecting front frame to recessed back wall!
-  quad(g, 0, 0, w, 0, bx1, by0, bx0, by0, ceilCol, 1);
-  quad(g, 0, h, w, h, bx1, by1, bx0, by1, floorCol, 1);
-  quad(g, 0, 0, bx0, by0, bx0, by1, 0, h, wallLeft, 1);
-  quad(g, w, 0, bx1, by0, bx1, by1, w, h, wallRight, 1);
-
-  // Subtle ambient occlusion shading near the back-wall corner seams for real 3D recessed depth
-  const aoDepth = 0.42;
-  quad(g, lerp(0, bx0, aoDepth), lerp(0, by0, aoDepth), bx0, by0, bx0, by1, lerp(0, bx0, aoDepth), lerp(h, by1, aoDepth), 0x02040a, 0.36);
-  quad(g, lerp(w, bx1, aoDepth), lerp(0, by0, aoDepth), bx1, by0, bx1, by1, lerp(w, bx1, aoDepth), lerp(h, by1, aoDepth), 0x02040a, 0.40);
-  quad(g, lerp(0, bx0, aoDepth), lerp(0, by0, aoDepth), lerp(w, bx1, aoDepth), lerp(0, by0, aoDepth), bx1, by0, bx0, by0, 0x02040a, 0.34);
-  quad(g, lerp(0, bx0, aoDepth), lerp(h, by1, aoDepth), lerp(w, bx1, aoDepth), lerp(h, by1, aoDepth), bx1, by1, bx0, by1, 0x02040a, 0.30);
-
-  // 2. 3D PERSPECTIVE STRUCTURAL RIBS converging from front aperture into the recessed back wall
-  const bayDivs = Math.max(4, span * 4);
-  g.lineStyle(1.3, 0x060a14, 0.65);
-  for (let i = 1; i < bayDivs; i++) {
-    const f = i / bayDivs;
-    // Ceiling converging ribs
-    g.lineBetween(w * f, 0, bx0 + bw * f, by0);
-    // Floor deck converging ribs (metallic grate perspective lines!)
-    g.lineBetween(w * f, h, bx0 + bw * f, by1);
-  }
-  // Cross-depth panel seams on ceiling & floor (t = 0.52)
-  g.lineStyle(1, 0x0a1020, 0.45);
-  g.lineBetween(lerp(0, bx0, 0.52), lerp(0, by0, 0.52), lerp(w, bx1, 0.52), lerp(0, by0, 0.52));
-  g.lineBetween(lerp(0, bx0, 0.52), lerp(h, by1, 0.52), lerp(w, bx1, 0.52), lerp(h, by1, 0.52));
-
-  // 3. LEFT & RIGHT 3D ANGLED WALL DETAILS: structural ribs, glowing conduits, airlock hatches & wall zero-G holds!
-  const drawSideWallDetails = (isLeft: boolean, hasDoor: boolean) => {
-    const fx = isLeft ? 0 : w;
-    const rx = isLeft ? bx0 : bx1;
-    const depthW = Math.abs(rx - fx);
-    if (depthW < 5) return;
-
-    // Vertical structural ribs at depth t = 0.35 and t = 0.72
-    g.lineStyle(1.2, 0x050811, 0.65);
-    for (const t of [0.35, 0.72]) {
-      const px = lerp(fx, rx, t);
-      g.lineBetween(px, lerp(0, by0, t), px, lerp(h, by1, t));
-    }
-
-    // Glowing color-coded conduit pipe running from front to back along upper wall
-    if (powered) {
-      g.lineStyle(2.2, accentCol, 0.82);
-      g.lineBetween(lerp(fx, rx, 0.08), lerp(h * 0.20, by0 + bh * 0.20, 0.08), lerp(fx, rx, 0.94), lerp(h * 0.20, by0 + bh * 0.20, 0.94));
-      g.lineStyle(1.4, glowCol, 0.75);
-      g.lineBetween(lerp(fx, rx, 0.08), lerp(h * 0.84, by0 + bh * 0.84, 0.08), lerp(fx, rx, 0.94), lerp(h * 0.84, by0 + bh * 0.84, 0.94));
-    }
-
-    // Recessed 3D perspective Zero-G Airlock Hatch leading to adjacent room!
-    if (hasDoor && depthW >= 10) {
-      const t0 = 0.24, t1 = 0.82;
-      const x0 = lerp(fx, rx, t0), x1 = lerp(fx, rx, t1);
-      const y0Top = lerp(h * 0.28, by0 + bh * 0.28, t0);
-      const y0Bot = lerp(h * 0.82, by0 + bh * 0.82, t0);
-      const y1Top = lerp(h * 0.28, by0 + bh * 0.28, t1);
-      const y1Bot = lerp(h * 0.82, by0 + bh * 0.82, t1);
-      // Outer hatch collar + dark recessed airlock tunnel
-      quad(g, x0, y0Top, x1, y1Top, x1, y1Bot, x0, y0Bot, shade(0x1e293b, dim), 0.95);
-      const mx0 = lerp(fx, rx, 0.34), mx1 = lerp(fx, rx, 0.72);
-      const my0T = lerp(h * 0.34, by0 + bh * 0.34, 0.34);
-      const my0B = lerp(h * 0.76, by0 + bh * 0.76, 0.34);
-      const my1T = lerp(h * 0.34, by0 + bh * 0.34, 0.72);
-      const my1B = lerp(h * 0.76, by0 + bh * 0.76, 0.72);
-      quad(g, mx0, my0T, mx1, my1T, mx1, my1B, mx0, my0B, 0x070d1a, 0.95);
-      // Glowing airlock status indicator bar above hatch
-      if (powered) {
-        g.lineStyle(2, glowCol, 0.95).lineBetween(x0, y0Top - 3, x1, y1Top - 3);
-      }
-    }
-
-    // Yellow EVA vertical grab-rail + Cyan wall foot-restraint loop mounted on the 3D angled wall!
-    if (depthW >= 11) {
-      const rt = 0.50;
-      const rxRail = lerp(fx, rx, rt);
-      const ryTop = lerp(h * 0.32, by0 + bh * 0.32, rt);
-      const ryBot = lerp(h * 0.68, by0 + bh * 0.68, rt);
-      g.lineStyle(2.4, 0xfacc15, 0.92).lineBetween(rxRail, ryTop, rxRail, ryBot);
-      g.fillStyle(0x94a3b8, 1).fillCircle(rxRail, ryTop, 1.8).fillCircle(rxRail, ryBot, 1.8);
-    }
-  };
-  drawSideWallDetails(true, hasLeftNeighbor);
-  drawSideWallDetails(false, hasRightNeighbor);
-
-  // 4. CEILING OVERHEAD LIGHTING + ZERO-G HANDRAILS & CEILING FOOT-HOLDS (in 3D perspective!)
-  const ceilMidY = by0 * 0.52;
-  if (powered && by0 >= 6) {
-    // Glowing overhead LED strip lights along the recessed ceiling
-    for (let i = 0; i < span; i++) {
-      const lx0 = lerp(i * (w / span) + 28, bx0 + (i / span) * bw + 18, 0.52);
-      const lx1 = lerp((i + 1) * (w / span) - 28, bx0 + ((i + 1) / span) * bw - 18, 0.52);
-      g.lineStyle(3.2, glowCol, 0.85).lineBetween(lx0, ceilMidY, lx1, ceilMidY);
-      g.lineStyle(1.2, 0xffffff, 0.75).lineBetween(lx0 + 4, ceilMidY, lx1 - 4, ceilMidY);
-    }
-  }
-
-  // Yellow ISS-style Zero-G EVA Handrails + Cyan Foot-Restraint Loops mounted across BOTH Ceiling AND Floor!
-  const drawZeroGHolds = () => {
-    const ceilRailY = by0 + 3.5;
-    const floorRailY = by1 - 3.5;
-    for (let i = 0; i < span; i++) {
-      const bayX0 = bx0 + (i / span) * bw;
-      const bayW = bw / span;
-
-      // Overhead yellow EVA handrail bar (mounted along recessed ceiling edge!)
-      g.lineStyle(2.2, 0xfacc15, 0.92).lineBetween(bayX0 + bayW * 0.14, ceilRailY, bayX0 + bayW * 0.86, ceilRailY);
-      for (const f of [0.16, 0.50, 0.84]) {
-        g.fillStyle(0x94a3b8, 1).fillRect(bayX0 + bayW * f - 1.5, ceilRailY - 3, 3, 4);
-      }
-
-      // Ceiling cyan ISS Foot-Restraint Loops (upside-down footholds for zero-G ceiling work!)
-      for (const f of [0.30, 0.70]) {
-        const fx = bayX0 + bayW * f;
-        g.fillStyle(0x0ea5e9, 0.9).fillRoundedRect(fx - 10, ceilRailY - 1, 20, 4.5, 2);
-        g.lineStyle(1.3, 0x7fdbff, 0.95).strokeRoundedRect(fx - 10, ceilRailY - 1, 20, 4.5, 2);
-      }
-
-      // Floor cyan ISS Foot-Restraint Loops + yellow toe-bar (for zero-G floor anchoring!)
-      g.lineStyle(2.0, 0xfacc15, 0.85).lineBetween(bayX0 + bayW * 0.12, floorRailY + 1, bayX0 + bayW * 0.88, floorRailY + 1);
-      for (const f of [0.24, 0.52, 0.78]) {
-        const fx = bayX0 + bayW * f;
-        g.fillStyle(0x0ea5e9, 0.92).fillRoundedRect(fx - 10, floorRailY - 3.5, 20, 4.5, 2);
-        g.lineStyle(1.3, 0x7fdbff, 0.95).strokeRoundedRect(fx - 10, floorRailY - 3.5, 20, 4.5, 2);
-      }
-    }
-  };
-  drawZeroGHolds();
-
-  // Crisp inner back-wall architectural frame line (locks the 3D box corners together!)
-  g.lineStyle(1.5, 0x050811, 0.85).strokeRect(bx0, by0, bw, bh);
-  if (powered) {
-    g.lineStyle(1, accentCol, 0.35).strokeRect(bx0 + 1, by0 + 1, bw - 2, bh - 2);
-  }
-
-  // Darken interior when unpowered
-  if (!powered) {
-    g.fillStyle(0x03060f, 0.56).fillRect(0, 0, w, h);
-    return;
-  }
-
-  // 5. LIVE ZERO-G FLOATING AMBIENT MOTES & ROOM-SPECIFIC ATMOSPHERIC EFFECTS!
-  if (!active) return;
-
-  // Gentle weightless zero-G floating dust/light motes inside every active room
-  for (let m = 0; m < 3 * span; m++) {
-    const mx = bx0 + bw * (0.14 + ((m * 0.29 + 0.08) % 0.74)) + Math.sin(timeSec * 0.9 + m * 2.1) * 9;
-    const my = by0 + bh * (0.22 + ((m * 0.37 + 0.11) % 0.58)) + Math.cos(timeSec * 0.75 + m * 1.7) * 7;
-    g.fillStyle(glowCol, 0.38 + 0.22 * Math.sin(timeSec * 2 + m)).fillCircle(mx, my, 1.3);
-  }
-
-  switch (type) {
-    case 'lifesupport': {
-      // Weightless glowing O2 micro-bubbles drifting inside glass columns
-      for (let col = 0; col < 3 * span; col++) {
-        const bx = bx0 + bw * ((col + 0.6) / (3 * span + 0.2));
-        for (let b = 0; b < 2; b++) {
-          const p = (timeSec * 0.42 + col * 0.27 + b * 0.5) % 1;
-          g.fillStyle(0xbef2ff, 0.65 * (1 - p * 0.5))
-            .fillCircle(bx + Math.sin(timeSec * 3.2 + b + col) * 3, by0 + bh * (0.78 - p * 0.52), 1.6);
-        }
-      }
-      break;
-    }
-    case 'water': {
-      // Floating zero-G spheres of water shimmering softly!
-      for (let i = 0; i < 3 * span; i++) {
-        const wx = bx0 + bw * (0.20 + (i * 0.31) % 0.65) + Math.sin(timeSec * 1.2 + i * 2) * 7;
-        const wy = by0 + bh * (0.35 + (i * 0.27) % 0.40) + Math.cos(timeSec * 1.0 + i * 1.5) * 6;
-        g.fillStyle(0x7fdbff, 0.45).fillCircle(wx, wy, 2.6);
-        g.fillStyle(0xffffff, 0.75).fillCircle(wx - 0.8, wy - 0.8, 0.9);
-      }
-      break;
-    }
-    case 'refinery': {
-      g.fillStyle(0xf97316, 0.08 + 0.07 * Math.sin(timeSec * 10)).fillCircle(bx0 + bw * 0.72, by0 + bh * 0.60, 42);
-      break;
-    }
-    case 'workshop': {
-      g.fillStyle(0x2dd4bf, 0.06 + 0.05 * pulse).fillCircle(bx0 + bw * 0.32, by0 + bh * 0.48, 34);
-      if (Math.sin(timeSec * 8.5) > 0.55) {
-        const sx = bx0 + bw * 0.74 + Math.sin(timeSec * 23) * 8;
-        const sy = by0 + bh * 0.58 + Math.cos(timeSec * 19) * 6;
-        g.fillStyle(0xffe066, 0.92).fillCircle(sx, sy, 2);
-      }
-      break;
-    }
-    case 'lab': {
-      g.fillStyle(0xc084fc, 0.08 + 0.06 * pulse).fillCircle(bx0 + bw * 0.50, by0 + bh * 0.46, 38);
-      break;
-    }
-    case 'hydro': {
-      g.fillStyle(0xe879f9, 0.07 + 0.04 * pulse).fillRect(bx0 + 4, by0 + 4, bw - 8, bh - 8);
-      break;
-    }
-    case 'solar': {
-      g.fillStyle(0xffe066, 0.06 + 0.04 * pulse).fillRect(bx0 + 4, by0 + 4, bw - 8, bh - 8);
-      break;
-    }
-    default:
-      break;
-  }
-}
-
-/**
- * Fallback procedural cutaway room renderer (styled to match the dark steel girders,
- * angled side blast doors, and metallic floor grating of the Nano Banana room art!).
- * Used automatically for any room whose `public/art/rooms/<type>.jpg` isn't present yet
- * (currently Solar Array & Hydroponics until Nano Banana quota resets).
- */
-export function drawRoomFallbackCutaway(
-  g: G,
-  type: RoomTypeId,
-  level: number,
-  box: RoomBox3D,
-  mergeLeft: boolean,
-  mergeRight: boolean,
-  timeSec: number,
-  powered: boolean,
-  active: boolean,
-) {
-  const def = ROOM_TYPES[type];
-  const { w, h, bx0, by0, bx1, by1 } = box;
-  const bw = bx1 - bx0;
-  const bh = by1 - by0;
+export function drawFlatRoomFallback(g: G, type: RoomTypeId, w: number, h: number, powered: boolean) {
+  const p = ROOM_PALETTES[type];
   const dim = powered ? 1 : 0.45;
-  const pulse = 0.5 + 0.5 * Math.sin(timeSec * 3.2);
-  const x = (f: number) => bx0 + bw * f;
-  const y = (f: number) => by0 + bh * f;
-
   g.clear();
-
-  // 1. Back wall + ceiling + floor + angled side walls matching our inked cutaway palette
-  const steelDark = shade(0x1e293b, dim);
-  const steelMid = shade(0x2d3a4f, dim);
-  g.fillStyle(shade(def.wallColor, 0.95 * dim), 1).fillRect(bx0, by0, bw, bh);
-  quad(g, 0, 0, w, 0, bx1, by0, bx0, by0, shade(0x161f30, dim), 1);
-  quad(g, 0, h, w, h, bx1, by1, bx0, by1, shade(0x283447, dim), 1);
-
-  // Side walls with riveted blast doors (matching the Nano Banana rooms!)
-  if (!mergeLeft) {
-    quad(g, 0, 0, bx0, by0, bx0, by1, 0, h, steelMid, 1);
-    const dw = Math.max(6, bx0 * 0.58);
-    g.fillStyle(steelDark, 1).fillRoundedRect(bx0 * 0.18, h * 0.40, dw, h * 0.48, 3);
-    g.lineStyle(1.2, 0x0b0f1a, 0.85).strokeRoundedRect(bx0 * 0.18, h * 0.40, dw, h * 0.48, 3);
-    if (powered) g.fillStyle(def.glowColor, 0.85).fillRect(bx0 * 0.24, h * 0.34, dw * 0.75, 2.5);
-  }
-  if (!mergeRight) {
-    quad(g, w, 0, bx1, by0, bx1, by1, w, h, shade(steelMid, 0.86), 1);
-    const rw = w - bx1;
-    const dw = Math.max(6, rw * 0.58);
-    g.fillStyle(steelDark, 1).fillRoundedRect(bx1 + rw * 0.24, h * 0.40, dw, h * 0.48, 3);
-    g.lineStyle(1.2, 0x0b0f1a, 0.85).strokeRoundedRect(bx1 + rw * 0.24, h * 0.40, dw, h * 0.48, 3);
-    if (powered) g.fillStyle(def.glowColor, 0.85).fillRect(bx1 + rw * 0.28, h * 0.34, dw * 0.75, 2.5);
-  }
-
-  // Ceiling truss & glowing overhead light strips
-  g.lineStyle(1.5, 0x0b0f1a, 0.65);
-  for (const t of [0.22, 0.5, 0.78]) g.lineBetween(w * t, 0, bx0 + bw * t, by0);
-  if (powered) {
-    const ly = by0 * 0.58;
-    g.lineStyle(3, def.glowColor, 0.85).lineBetween(w * 0.18, ly, w * 0.82, ly);
-  }
-
-  // Grated metallic floor deck in perspective
-  g.lineStyle(1, 0x0b0f1a, 0.5);
-  for (let i = 1; i < 8; i++) g.lineBetween((w * i) / 8, h, bx0 + (bw * i) / 8, by1);
-  g.lineStyle(1.5, 0x0b0f1a, 0.75).strokeRect(bx0, by0, bw, bh);
-
-  // Room-specific detailed inked cutaway props
-  if (type === 'solar') {
-    // Tall panoramic sunlit solar window + golden capacitor banks + warm sunbeams!
-    g.fillStyle(0x0c1938, 1).fillRoundedRect(x(0.06), y(0.08), bw * 0.56, bh * 0.72, 6);
-    g.lineStyle(2, 0x475569, 1).strokeRoundedRect(x(0.06), y(0.08), bw * 0.56, bh * 0.72, 6);
-    // Exterior solar wing grid visible through viewport
-    for (let r = 0; r < 2; r++) {
-      for (let c = 0; c < 3; c++) {
-        const px = x(0.09 + c * 0.17), py = y(0.14 + r * 0.31);
-        g.fillStyle(0x1d4ed8, 0.95).fillRect(px, py, bw * 0.15, bh * 0.26);
-        g.lineStyle(1, 0x93c5fd, 0.7).strokeRect(px, py, bw * 0.15, bh * 0.26);
-      }
-    }
-    // Warm golden sunlight shafts streaming diagonally into room
-    if (active) {
-      quad(g, x(0.10), y(0.10), x(0.42), y(0.10), x(0.62), y(0.98), x(0.24), y(0.98), 0xffe066, 0.12 + 0.05 * pulse);
-    }
-    // Heavy steel-and-gold capacitor battery banks on right
-    for (let i = 0; i < 2; i++) {
-      const cx = x(0.67 + i * 0.15);
-      g.fillStyle(0x273244, 1).fillRoundedRect(cx, y(0.14), bw * 0.13, bh * 0.80, 4);
-      g.lineStyle(1.5, 0x0b0f1a, 0.8).strokeRoundedRect(cx, y(0.14), bw * 0.13, bh * 0.80, 4);
-      const bars = 3 + level;
-      for (let b = 0; b < bars; b++) {
-        const lit = active && ((Math.floor(timeSec * 2.5) + b + i) % bars) <= b;
-        g.fillStyle(lit ? 0xfacc15 : 0x4a3d12, 1).fillRect(cx + 3, y(0.82 - b * 0.12), bw * 0.13 - 6, bh * 0.08);
-      }
-    }
-  } else if (type === 'hydro') {
-    // Lush emerald garden bathed in magenta-pink LED grow lights!
-    if (active) {
-      g.fillStyle(0xe879f9, 0.18 + 0.05 * pulse).fillRect(bx0 + 3, by0 + 3, bw - 6, bh - 6);
-    }
-    // Hanging magenta grow-light bars
-    g.fillStyle(0x334155, 1).fillRect(x(0.08), y(0.06), bw * 0.84, 5);
-    g.fillStyle(0xf0abfc, active ? 1 : 0.35).fillRect(x(0.10), y(0.11), bw * 0.80, 3);
-    // Two rich hydroponic tray racks packed with leafy greens, vines & bright red tomatoes
-    for (let r = 0; r < 2; r++) {
-      const ty = y(0.45 + r * 0.36);
-      // Metal tray frame + rich soil trough
-      g.fillStyle(0x334155, 1).fillRoundedRect(x(0.06), ty, bw * 0.88, bh * 0.14, 3);
-      g.fillStyle(0x523722, 1).fillRect(x(0.08), ty + 2, bw * 0.84, bh * 0.06);
-      g.lineStyle(1.2, 0x0b0f1a, 0.7).strokeRoundedRect(x(0.06), ty, bw * 0.88, bh * 0.14, 3);
-      const plants = 6 + level;
-      for (let i = 0; i < plants; i++) {
-        const px = x(0.12 + (i / (plants - 1)) * 0.76);
-        const sway = active ? Math.sin(timeSec * 1.8 + i + r) * 1.4 : 0;
-        g.fillStyle(0x15803d, 1).fillCircle(px + sway, ty - bh * 0.09, 8);
-        g.fillStyle(0x22c55e, 1).fillCircle(px - 2 + sway, ty - bh * 0.12, 5.5);
-        g.fillStyle(0x4ade80, 1).fillCircle(px + 2 + sway, ty - bh * 0.15, 3.2);
-        if ((i + r) % 2 === 0) g.fillStyle(0xef4444, 1).fillCircle(px + 3 + sway, ty - bh * 0.07, 2.6);
-        else g.fillStyle(0xfacc15, 1).fillCircle(px - 3 + sway, ty - bh * 0.06, 2.1);
-      }
-    }
-  } else if (type === 'lift') {
-    // Sleek futuristic vertical glass Transit Lift shaft with glowing cyan guide rails & floor beacons!
-    g.fillStyle(0x0b1526, 1).fillRect(0, 0, w, h);
-    // Recessed dark shaft walls + glowing vertical energy rails
-    g.fillStyle(0x11223a, 1).fillRect(w * 0.16, 0, w * 0.68, h);
-    g.lineStyle(3, 0x334155, 1).lineBetween(w * 0.16, 0, w * 0.16, h).lineBetween(w * 0.84, 0, w * 0.84, h);
-    g.lineStyle(2.5, 0x38bdf8, 0.75 + 0.2 * pulse).lineBetween(w * 0.24, 0, w * 0.24, h).lineBetween(w * 0.76, 0, w * 0.76, h);
-    // Horizontal safety rungs inside the shaft
-    g.lineStyle(1.2, 0x1e3a5f, 0.9);
-    for (let gy = 14; gy < h; gy += 18) g.lineBetween(w * 0.26, gy, w * 0.74, gy);
-    // Side corridor airlock doors leading onto this deck
-    g.fillStyle(0x1e293b, 1).fillRect(4, h * 0.28, w * 0.11, h * 0.66).fillRect(w - w * 0.11 - 4, h * 0.28, w * 0.11, h * 0.66);
-    g.fillStyle(0x38bdf8, 0.85).fillRect(6, h * 0.24, w * 0.08, 3).fillRect(w - w * 0.08 - 6, h * 0.24, w * 0.08, 3);
-    // Glowing animated glass elevator cab parked smoothly in the center!
-    const cabY = h * 0.26 + Math.sin(timeSec * 1.4) * 3;
-    g.fillStyle(0x1e3a5f, 0.85).fillRoundedRect(w * 0.26, cabY, w * 0.48, h * 0.64, 6);
-    g.fillStyle(0x7fdbff, 0.22).fillRoundedRect(w * 0.30, cabY + 6, w * 0.40, h * 0.48, 4);
-    g.lineStyle(2, 0x7fdbff, 0.9).strokeRoundedRect(w * 0.26, cabY, w * 0.48, h * 0.64, 6);
-    g.fillStyle(0xffe066, 0.9).fillRect(w * 0.36, cabY + 3, w * 0.28, 3);
-  } else {
-    // Generic tidy sci-fi fallback for any other missing image
-    g.fillStyle(def.color, 0.14).fillRect(bx0 + 6, by0 + 6, bw - 12, bh - 12);
-    g.lineStyle(2, def.color, 0.5).strokeRoundedRect(x(0.18), y(0.18), bw * 0.64, bh * 0.64, 6);
-  }
+  g.fillStyle(shade(p.wall, dim), 1).fillRect(0, 0, w, h);
+  g.fillStyle(shade(p.floor, dim), 1).fillRect(5, h - 22, w - 10, 17);
+  g.fillStyle(shade(p.accent, dim), 1).fillRect(5, h * 0.64, w - 10, 4);
+  g.lineStyle(5, shade(p.trim, dim), 1).strokeRect(2.5, 2.5, w - 5, h - 5);
 }
 
 /** Fallback procedural crew sprite (used only if a Nano Banana PNG failed to load). */

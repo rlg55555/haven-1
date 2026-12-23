@@ -8,7 +8,7 @@
  */
 import {
   ACC_STYLE_COUNT, BASE_CAPS, BASE_RUSH_RISK, COMMAND_BEDS, COMMAND_POS, FACE_STYLE_COUNT, FIRST_NAMES,
-  GEAR_CATALOG, HAIR_COLORS, HAIR_STYLE_COUNT, LAST_NAMES, MAX_CREW_LEVEL, PART_ORDER, QUARTERS_BEDS,
+  GEAR_CATALOG, HAIR_COLORS, INJURED_WORK, HAIR_STYLE_COUNT, LAST_NAMES, MAX_CREW_LEVEL, PART_ORDER, QUARTERS_BEDS,
   RESOURCE_ORDER, ROOM_TYPES, SKIN_TONES, STORAGE_PER_LEVEL, SUIT_COLORS, fightDamage, harvestTarget,
   repairRate, workerSlots, xpForNextLevel, type GearBlueprint,
 } from './content';
@@ -17,8 +17,11 @@ import type {
   CrewLook, CrewMember, GearItem, LogEntry, Resources, Room, RoomTypeId, SkillId, StationState,
 } from './types';
 
+/** Quiet time given to stations from before the injury rules (version 5). */
+const UPGRADE_CALM_SECONDS = 600;
+
 /** Current save format version. */
-export const SAVE_VERSION = 4;
+export const SAVE_VERSION = 5;
 
 /** A fresh station, ready to play. `now` is the current time in ms. */
 export function newStation(now: number, seed: number, name = 'Haven-1'): StationState {
@@ -40,6 +43,8 @@ export function newStation(now: number, seed: number, name = 'Haven-1'): Station
     incoming: null,
     calmUntil: 0,
     pods: [],
+    shortages: [],
+    memorial: [],
     goal: 0,
     log: [],
     factsUnlocked: 1,
@@ -144,6 +149,11 @@ export function makeCrew(s: StationState): CrewMember {
     name: `${pick(s, FIRST_NAMES)} ${pick(s, LAST_NAMES)}`,
     skills,
     health: 100,
+    critical: null,
+    treatLeft: 0,
+    treating: null,
+    injury: 0,
+    hurtBy: '',
     roomId: null,
     away: false,
     train: 0,
@@ -240,6 +250,35 @@ export function migrate(raw: unknown): StationState {
     s.inventory.push(makeGear(s, 'wrench'), makeGear(s, 'baton'));
   }
 
+  // Version 5: injuries, crew death, spreading breaches and mission decisions.
+  if (!Array.isArray(s.shortages)) s.shortages = [];
+  if (!Array.isArray(s.memorial)) s.memorial = [];
+  for (const c of [...s.crew, ...s.pods.map((p) => p.survivor)]) {
+    if (c.critical === undefined) c.critical = null;
+    if (typeof c.treatLeft !== 'number') c.treatLeft = 0;
+    if (c.treating === undefined) c.treating = null;
+    if (typeof c.injury !== 'number') c.injury = 0;
+    if (typeof c.hurtBy !== 'string') c.hurtBy = '';
+  }
+  if ((s.v ?? 1) < 5) {
+    // The rules just got harder, so nobody starts the new version already dying.
+    for (const c of s.crew) c.health = Math.max(c.health, 40);
+    s.boarders = null;
+    s.incoming = null;
+    s.calmUntil = Math.max(s.calmUntil, s.lastTick + UPGRADE_CALM_SECONDS * 1000);
+    addLog(s, s.lastTick, 'New standing orders. Breaches and raids now spread if ignored, and crew can die if nobody treats them in time. You have ten quiet minutes to prepare.', 'rescue');
+  }
+  if (s.mission) {
+    const m = s.mission;
+    if (!Array.isArray(m.events)) m.events = [];
+    if (m.event === undefined) m.event = null;
+    if (!m.haul) m.haul = {};
+    if (!m.haulParts) m.haulParts = {};
+    if (typeof m.cargo !== 'number') m.cargo = 1;
+    if (typeof m.rescued !== 'number') m.rescued = 0;
+    if (!Array.isArray(m.journal)) m.journal = [];
+  }
+
   // Old saves had one pilot (crewId); now a team (crewIds).
   if (s.mission && !Array.isArray(s.mission.crewIds)) s.mission.crewIds = [(s.mission as any).crewId].filter((x) => typeof x === 'number');
   s.v = SAVE_VERSION;
@@ -303,14 +342,14 @@ export function crewMaxHp(c: CrewMember): number {
 export function crewWorkBonus(c: CrewMember): number {
   let mult = 1 + ((c.level ?? 1) - 1) * 0.02;
   for (const bp of equippedBlueprints(c)) mult += bp.workBonus ?? 0;
-  return mult;
+  return mult * injuryMultiplier(c);
 }
 
 /** Repair speed per second including level and equipped tool. */
 export function crewRepairRate(c: CrewMember): number {
   let bonus = 0;
   for (const bp of equippedBlueprints(c)) bonus += bp.repairBonus ?? 0;
-  return repairRate(effectiveSkill(c, 'eng')) * (1 + bonus);
+  return repairRate(effectiveSkill(c, 'eng')) * (1 + bonus) * injuryMultiplier(c);
 }
 
 /** Combat damage per second including weapon, skills, and level. */
@@ -318,7 +357,7 @@ export function crewFightDamage(c: CrewMember): number {
   let weaponDmg = 0;
   for (const bp of equippedBlueprints(c)) weaponDmg += bp.damageBonus ?? 0;
   const base = fightDamage(effectiveSkill(c, 'eng'), effectiveSkill(c, 'pil')) + weaponDmg;
-  return base * (1 + ((c.level ?? 1) - 1) * 0.03);
+  return base * (1 + ((c.level ?? 1) - 1) * 0.03) * injuryMultiplier(c);
 }
 
 /** Fraction of incoming damage blocked by equipped armor (0..0.5). */
@@ -332,6 +371,30 @@ export function crewDefense(c: CrewMember): number {
 export function moraleMultiplier(morale: number): number {
   if (morale >= 60) return 1 + ((morale - 60) / 40) * 0.12;
   return 0.88 + (morale / 60) * 0.12;
+}
+
+/** Able to work: conscious, and not busy treating someone. */
+export function isFit(c: CrewMember): boolean {
+  return !c.away && c.health > 0 && c.critical === null && c.treating === null;
+}
+
+/** Share of normal work and fighting someone can do (serious injuries slow them down). */
+export const injuryMultiplier = (c: CrewMember): number => (c.injury > 0 ? INJURED_WORK : 1);
+
+/** Who is treating this person, if anyone. */
+export function medicFor(s: StationState, patientId: number): CrewMember | undefined {
+  return s.crew.find((c) => c.treating === patientId);
+}
+
+/** Fit crew who could treat this person, best first. */
+export function availableMedics(s: StationState, patientId: number): CrewMember[] {
+  return s.crew.filter((c) => c.id !== patientId && isFit(c)).sort((a, b) => effectiveSkill(b, 'sci') - effectiveSkill(a, 'sci'));
+}
+
+/** Crew who can work on a breach: whoever works there. Rooms with no jobs are fixed by crew resting in the Command Deck. */
+export function breachCrew(s: StationState, room: Room): CrewMember[] {
+  const noJobs = slotsFor(room) === 0;
+  return s.crew.filter((c) => isFit(c) && (noJobs ? c.roomId === null : c.roomId === room.id));
 }
 
 /** Crew currently working in a room (not away on a mission). */

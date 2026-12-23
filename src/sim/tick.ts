@@ -10,18 +10,21 @@
 import {
   ALIEN_GRACE_SECONDS, AWAY_AFTER_SECONDS, AWAY_MIN_HEALTH, BACKUP_LIFE_SUPPORT, BASE_RUSH_RISK,
   BOARDER_DAMAGE, BOARDER_HP, BOARDER_LOOT, BOARDER_MOVE_SECONDS, BOARDER_PARTS, BOARDER_THEFT,
+  BACKUP_BELOW, BACKUP_TRICKLE, BOARDER_MAX_MOVES, BOARDER_SABOTAGE, BREACH_SPREAD, BREACH_SPREAD_MAX, BREACH_SPREAD_WARNING,
+  CRITICAL_SECONDS, SHORTAGE_HOLD_HEALTH, FRONT_SHARE, MAX_BOARDERS, DEATH_MORALE, INJURED_MAX_HEALTH, INJURY_SECONDS, MIN_SURVIVORS, RAID_GROWTH, RAID_GROWTH_MAX, STABILISED_HEALTH,
   BOARDING_CHANCE, BOARDING_WARNING_SECONDS, BREACH_CHANCE, BREACH_GRACE_SECONDS, BREACH_HP,
   BREACH_LEAK, CALM_AFTER_RETURN_SECONDS, CREW_NEEDS, DATA_PER_FACT, GEAR_CATALOG, GUARD_BONUS,
   HARVEST_CYCLE_SECONDS, HEAL_RATE, MAX_CATCHUP_SECONDS, MAX_SKILL, MAX_WAITING_PODS, MISSIONS, NEIGHBOR_BONUS, PART_INFO,
   PIRATE_GRACE_SECONDS, POD_CHANCE_EARLY, POD_CHANCE_LATE, POD_EARLY_CREW, POD_LOOT, POD_LOOT_CHANCE,
   POD_STOWAWAY_CHANCE, POD_WAIT_SECONDS, RESOURCE_ORDER, ROOM_TYPES, RUSH_RISK_COOLDOWN_PER_SEC,
-  SKILL_INFO, STARVE_DAMAGE, TRAIN_SECONDS, TROUBLE_CARGO_LOSS, TROUBLE_DAMAGE, cargoMultiplier,
-  harvestTarget, levelMultiplier, mergedOutputMultiplier, missionDanger, pilotMultiplier, skillMultiplier,
+  SKILL_INFO, STARVE_DAMAGE, TRAIN_SECONDS, cargoMultiplier,
+  harvestTarget, levelMultiplier, mergedOutputMultiplier, pilotMultiplier, skillMultiplier,
 } from './content';
 import { chance, pick, randInt } from './rng';
 import { GOALS } from './goals';
+import { stepMissionEvents } from './missions';
 import {
-  addLog, beds, caps, crewById, crewDefense, crewFightDamage, crewInRoom, crewMaxHp, crewRepairRate,
+  addLog, beds, breachCrew, isFit, medicFor, caps, crewById, crewDefense, crewFightDamage, crewInRoom, crewMaxHp, crewRepairRate,
   crewWorkBonus, effectiveSkill, equippedBlueprints, grantXp, makeCrew, moraleMultiplier, roomsTouch,
 } from './state';
 import type { CrewMember, PartId, Parts, ResourceId, Resources, Room, StationState } from './types';
@@ -46,7 +49,7 @@ export function advance(s: StationState, now: number): StationState {
   }
   for (let i = awaySteps; i < steps; i++) step(s, true);
   if (awaySteps > 0) {
-    if (awaySteps > 120) addLog(s, s.lastTick, `Welcome back! The station kept working for ${formatAway(awaySteps)} and nothing bad happened.`, 'welcome');
+    if (awaySteps > 120) addLog(s, s.lastTick, `Welcome back! The station kept working for ${formatAway(awaySteps)} and nothing bad happened.${s.crew.some((c) => c.critical !== null) ? ' Someone is still in critical condition.' : ''}`, 'welcome');
   }
   return s;
 }
@@ -67,8 +70,9 @@ export function step(s: StationState, live = true): void {
   const t = s.lastTick;
   applyEconomy(s, true, live);
   applyCrafting(s, t);
-  applyRepairs(s, t);
-  applyHealth(s, live);
+  applyRepairs(s, t, live);
+  applyShortages(s, t, live);
+  applyHealth(s, t, live);
   if (live && t >= s.calmUntil) applyRandomEvents(s, t);
   if (live) applyPods(s, t);
   applyMission(s, t, live);
@@ -92,8 +96,13 @@ export function applyEconomy(s: StationState, clamp: boolean, live = true): void
     r[res] -= amt * onBoard.length;
   }
 
-  // 1b. The Command Deck's backup life support (always on).
-  for (const [res, amt] of Object.entries(BACKUP_LIFE_SUPPORT) as [ResourceId, number][]) r[res] += amt;
+  // 1b. The Command Deck's backup life support.
+  // Playing: a trickle once supplies are nearly gone. Away: enough to keep a small crew safe.
+  if (live) {
+    for (const [res, amt] of Object.entries(BACKUP_TRICKLE) as [ResourceId, number][]) if (r[res] < BACKUP_BELOW) r[res] += amt;
+  } else {
+    for (const [res, amt] of Object.entries(BACKUP_LIFE_SUPPORT) as [ResourceId, number][]) r[res] += amt;
+  }
 
   // 2. Rooms work.
   const hasPower = r.power > 0;
@@ -110,7 +119,7 @@ export function applyEconomy(s: StationState, clamp: boolean, live = true): void
     }
     if (!def.makes) continue;
     if (s.boarders?.roomId === room.id) continue; // boarders have taken over this room
-    const workers = crewInRoom(s, room.id).filter((c) => c.health > 0);
+    const workers = crewInRoom(s, room.id).filter(isFit);
     if (workers.length === 0) continue;
     if (def.power > 0 && !hasPower) continue; // lights out
     // Does the room have the ingredients it needs (e.g. water for hydroponics)?
@@ -167,7 +176,7 @@ function applyCrafting(s: StationState, t: number): void {
   for (const room of s.rooms) {
     if (room.type !== 'workshop' || !room.craft || room.craft.remaining <= 0) continue;
     if (room.breach || s.boarders?.roomId === room.id || !hasPower) continue;
-    const workers = crewInRoom(s, room.id).filter((c) => c.health > 0);
+    const workers = crewInRoom(s, room.id).filter(isFit);
     if (workers.length === 0) continue;
     let speed = 0;
     for (const w of workers) speed += (0.65 + effectiveSkill(w, 'eng') * 0.12) * crewWorkBonus(w);
@@ -193,7 +202,7 @@ export function awardCrewXp(s: StationState, t: number, c: CrewMember, amount: n
 /** Crew slowly get better at the skill their room uses and earn calm XP during live play. */
 function applyTraining(s: StationState, t: number, live: boolean): void {
   for (const c of s.crew) {
-    if (c.away || c.health <= 0 || c.roomId === null) continue;
+    if (!isFit(c) || c.roomId === null) continue;
     const room = s.rooms.find((r) => r.id === c.roomId);
     const skill = room ? ROOM_TYPES[room.type].skill : null;
     if (!room || !skill || room.breach) continue;
@@ -218,35 +227,77 @@ export function clampResources(s: StationState): void {
   }
 }
 
-/** Crew in a breached room work on sealing the hole. */
-function applyRepairs(s: StationState, t: number): void {
-  for (const room of s.rooms) {
-    if (!room.breach) continue;
-    const workers = crewInRoom(s, room.id).filter((c) => c.health > 0);
-    for (const w of workers) room.breach.hp -= crewRepairRate(w);
-    if (room.breach.hp <= 0) {
+/** Crew seal breaches. A breach nobody works on tears into the next room. */
+function applyRepairs(s: StationState, t: number, live: boolean): void {
+  for (const room of [...s.rooms]) {
+    const b = room.breach;
+    if (!b) continue;
+    const workers = breachCrew(s, room);
+    for (const w of workers) b.hp = Math.round((b.hp - crewRepairRate(w)) * 100) / 100;
+    if (b.hp <= 0) {
       room.breach = null;
       s.stats.breachesSealed++;
       s.morale = Math.min(100, Math.round((s.morale + 3) * 10) / 10);
       for (const w of workers) awardCrewXp(s, t, w, 20);
       addLog(s, t, `Crew sealed the hull breach in ${ROOM_TYPES[room.type].label}.`, 'sealed');
+      continue;
+    }
+    if (workers.length > 0) { b.ignored = 0; continue; }
+    if (!live) continue;
+    b.ignored = (b.ignored ?? 0) + 1;
+    if (s.rooms.filter((r) => r.breach).length >= BREACH_SPREAD_MAX) continue;
+    if (b.ignored === BREACH_SPREAD_WARNING) {
+      addLog(s, t, `The breach in ${ROOM_TYPES[room.type].label} is getting worse. It will tear into the next room in ${BREACH_SPREAD - BREACH_SPREAD_WARNING} seconds.`, 'breach-warning');
+    } else if (b.ignored >= BREACH_SPREAD) {
+      b.ignored = 0;
+      const next = s.rooms.filter((r) => !r.breach && r.type !== 'command' && roomsTouch(room, r));
+      if (next.length === 0) continue;
+      const to = pick(s, next);
+      to.breach = { hp: BREACH_HP, maxHp: BREACH_HP, ignored: 0 };
+      addLog(s, t, `The breach in ${ROOM_TYPES[room.type].label} has spread to ${ROOM_TYPES[to.type].label}.`, 'breach');
     }
   }
 }
 
+/** Announces each supply once when it runs out, and again only after it has recovered. */
+function applyShortages(s: StationState, t: number, live: boolean): void {
+  for (const res of ['oxygen', 'water', 'food', 'power'] as const) {
+    const known = s.shortages.includes(res);
+    if (known && s.resources[res] >= 10) s.shortages = s.shortages.filter((x) => x !== res);
+    if (known || !live || s.resources[res] > 0) continue;
+    s.shortages.push(res);
+    addLog(s, t, res === 'power'
+      ? 'The power is out. Rooms that need it have stopped.'
+      : `The station is out of ${res}. Everyone aboard is losing health.`, 'shortage');
+  }
+}
+
 /** Crew get hurt when oxygen, water or food run out, and slowly heal otherwise. */
-function applyHealth(s: StationState, live: boolean): void {
+function applyHealth(s: StationState, t: number, live: boolean): void {
   const r = s.resources;
   const suffering = r.oxygen <= 0 || r.water <= 0 || r.food <= 0;
   const floor = live ? 0 : AWAY_MIN_HEALTH;
-  for (const c of s.crew) {
+  const shortOf = (['oxygen', 'water', 'food'] as const).filter((x) => r[x] <= 0).join(' and ');
+  for (const c of [...s.crew]) {
     if (c.away) continue;
-    const maxHp = crewMaxHp(c);
-    c.health = suffering
-      ? Math.max(Math.min(c.health, floor), c.health - STARVE_DAMAGE)
-      : Math.min(maxHp, c.health + HEAL_RATE);
+    if (c.critical !== null) { applyCritical(s, t, c, live); continue; }
+    if (c.injury > 0) {
+      c.injury = Math.max(0, c.injury - (c.roomId === null ? 2 : 1)); // rest heals twice as fast
+      if (c.injury === 0) addLog(s, t, `${c.name} has recovered and is fit for full duty.`, 'recovered');
+    }
+    const maxHp = Math.round(crewMaxHp(c) * (c.injury > 0 ? INJURED_MAX_HEALTH : 1));
+    if (suffering) {
+      // A shortage takes people one at a time: nobody else collapses while someone is already down,
+      // so there is always somebody left to treat them and fix the cause.
+      const low = live && s.crew.some((x) => x.critical !== null) ? SHORTAGE_HOLD_HEALTH : floor;
+      c.health = Math.max(Math.min(c.health, low), c.health - STARVE_DAMAGE);
+      if (live) c.hurtBy = `when the ${shortOf} ran out`;
+    } else if (c.health > 0) {
+      c.health = c.health > maxHp ? Math.max(maxHp, c.health - 1) : Math.min(maxHp, c.health + HEAL_RATE);
+    }
     if (!live && c.health < floor) c.health = Math.min(floor, c.health + HEAL_RATE * 5); // away: patch people up
     c.health = Math.round(c.health * 100) / 100;
+    if (live && c.health <= 0) goCritical(s, t, c);
   }
   // Gentle morale drift based on living conditions.
   const quartersBonus = Math.min(15, s.rooms.filter((rm) => rm.type === 'quarters').length * 4);
@@ -261,6 +312,54 @@ function applyHealth(s: StationState, live: boolean): void {
   }
 }
 
+/** Someone is down. From here the player has CRITICAL_SECONDS to get them treated. */
+function goCritical(s: StationState, t: number, c: CrewMember): void {
+  c.health = 0;
+  c.critical = CRITICAL_SECONDS;
+  c.treatLeft = 0;
+  c.treating = null;
+  c.roomId = null; // carried to the Command Deck
+  addLog(s, t, `${c.name} is in critical condition. Someone has to treat them within ${CRITICAL_SECONDS / 60} minutes.`, 'critical');
+}
+
+/** One second of critical condition: treatment, or the clock running down. */
+function applyCritical(s: StationState, t: number, c: CrewMember, live: boolean): void {
+  c.health = 0;
+  let medic = medicFor(s, c.id);
+  if (medic && (medic.away || medic.health <= 0 || medic.critical !== null)) { medic.treating = null; medic = undefined; }
+  if (medic) {
+    c.treatLeft -= 1;
+    if (c.treatLeft > 0) return;
+    medic.treating = null;
+    awardCrewXp(s, t, medic, 30);
+    recoverFromCritical(c, STABILISED_HEALTH);
+    addLog(s, t, `${medic.name} stabilised ${c.name}. They will be weak for a while.`, 'stabilised');
+    return;
+  }
+  if (!live) return; // nobody gets closer to dying while nobody is playing
+  c.critical! -= 1;
+  if (c.critical === 60) addLog(s, t, `${c.name} has one minute left. They need treatment now.`, 'critical');
+  if (c.critical! > 0) return;
+  if (s.crew.length <= MIN_SURVIVORS) {
+    recoverFromCritical(c, 10);
+    addLog(s, t, `The old medical unit in the Command Deck brought ${c.name} back. It will not manage that often.`, 'stabilised');
+    return;
+  }
+  for (const item of [c.gear.tool, c.gear.weapon, c.gear.suit]) if (item) s.inventory.push(item);
+  s.crew = s.crew.filter((x) => x !== c);
+  s.memorial.push({ name: c.name, level: c.level, t, cause: c.hurtBy || 'aboard the station' });
+  if (s.memorial.length > 40) s.memorial.shift();
+  s.morale = Math.max(10, Math.round((s.morale - DEATH_MORALE) * 10) / 10);
+  addLog(s, t, `${c.name} has died. They were hurt ${c.hurtBy || 'aboard the station'}.`, 'death');
+}
+
+function recoverFromCritical(c: CrewMember, health: number): void {
+  c.critical = null;
+  c.treatLeft = 0;
+  c.health = health;
+  c.injury = INJURY_SECONDS;
+}
+
 /** Micrometeorites and random hazards. */
 function applyRandomEvents(s: StationState, t: number): void {
   const age = (t - s.createdAt) / 1000;
@@ -268,7 +367,7 @@ function applyRandomEvents(s: StationState, t: number): void {
     const targets = s.rooms.filter((r) => r.type !== 'command' && !r.breach);
     if (targets.length > 0) {
       const room = pick(s, targets);
-      room.breach = { hp: BREACH_HP, maxHp: BREACH_HP };
+      room.breach = { hp: BREACH_HP, maxHp: BREACH_HP, ignored: 0 };
       addLog(s, t, `Micrometeorite strike! Hull breach in ${ROOM_TYPES[room.type].label}. Air is leaking!`, 'breach');
     }
   }
@@ -305,21 +404,19 @@ function applyPods(s: StationState, t: number): void {
 function applyMission(s: StationState, t: number, live = true): void {
   const m = s.mission;
   if (!m) return;
+  if (stepMissionEvents(s, t, live)) return; // waiting for an answer
   m.remaining -= 1;
   if (m.remaining > 0) return;
   const def = MISSIONS[m.kind];
   const team = m.crewIds.map((id) => crewById(s, id)).filter((c): c is CrewMember => !!c);
   const bestPil = Math.max(1, ...team.map((c) => effectiveSkill(c, 'pil')));
-  let safetyBonus = 0;
   let lootBonus = 1;
   for (const c of team) {
     for (const bp of equippedBlueprints(c)) {
-      safetyBonus += bp.missionSafety ?? 0;
       lootBonus += bp.missionLoot ?? 0;
     }
   }
-  const trouble = def && live ? chance(s, missionDanger(def.danger, bestPil, safetyBonus)) : false; // no trouble while away
-  const mult = pilotMultiplier(bestPil) * cargoMultiplier(team.length || 1) * lootBonus * (trouble ? 1 - TROUBLE_CARGO_LOSS : 1);
+  const mult = pilotMultiplier(bestPil) * cargoMultiplier(team.length || 1) * lootBonus * m.cargo;
   const got: string[] = [];
   if (def) {
     for (const [res, range] of Object.entries(def.loot) as [ResourceId, [number, number]][]) {
@@ -329,46 +426,50 @@ function applyMission(s: StationState, t: number, live = true): void {
     }
     if (def.partLoot) {
       for (const [partId, range] of Object.entries(def.partLoot) as [PartId, [number, number]][]) {
-        const amt = Math.max(1, Math.round(randInt(s, range[0], range[1]) * (trouble ? 0.5 : 1)));
+        const amt = Math.max(1, Math.round(randInt(s, range[0], range[1]) * Math.min(1, m.cargo)));
         s.parts[partId] = (s.parts[partId] ?? 0) + amt;
         got.push(`${amt} ${PART_INFO[partId].label}`);
       }
     }
   }
+  for (const [res, n] of Object.entries(m.haul) as [ResourceId, number][]) { s.resources[res] += n; got.push(`${n} ${res}`); }
+  for (const [p, n] of Object.entries(m.haulParts) as [PartId, number][]) { s.parts[p] = (s.parts[p] ?? 0) + n; got.push(`${n} ${PART_INFO[p].label}`); }
   clampResources(s);
   for (const c of team) {
     c.away = false;
-    if (trouble) {
-      const dmg = Math.round(TROUBLE_DAMAGE * (1 - crewDefense(c)));
-      c.health = Math.max(0, c.health - dmg);
-    }
-    awardCrewXp(s, t, c, trouble ? 20 : 35);
+    if (c.health <= 0) goCritical(s, t, c);
+    else awardCrewXp(s, t, c, 35);
   }
   s.mission = null;
   s.stats.missionsFlown++;
-  let text = trouble
-    ? `Trouble at the ${def?.label ?? 'target'}! The crew got hurt and lost half the cargo, but made it home with ${got.join(', ') || 'nothing'}.`
-    : `The ship is back from the ${def?.label ?? 'mission'} with ${got.join(', ') || 'nothing'}.`;
-  if (def && s.crew.length < beds(s) && chance(s, def.survivorChance)) {
+  let text = `The ship is back from the ${def?.label ?? 'mission'} with ${got.join(', ') || 'nothing'}.`;
+  let joining = m.rescued + (def && chance(s, def.survivorChance) ? 1 : 0);
+  let noBed = 0;
+  for (; joining > 0; joining--) {
+    if (s.crew.length >= beds(s)) { noBed++; continue; }
     const c = makeCrew(s);
     s.crew.push(c);
     s.stats.survivorsRescued++;
-    text += ` They rescued ${c.name}!`;
+    text += ` ${c.name} came back with them.`;
   }
-  addLog(s, t, text, trouble ? 'mission-trouble' : 'mission');
+  if (m.rescued > 0 && noBed > 0) text += ' There was no free bunk, so a survivor was passed to another ship.';
+  addLog(s, t, text, 'mission');
 }
 
 /** Crew who fight boarders in a room: whoever works there (or rests there, for the Command Deck). */
 export function defendersIn(s: StationState, roomId: number): CrewMember[] {
   const room = s.rooms.find((r) => r.id === roomId);
-  return s.crew.filter((c) => !c.away && c.health > 0 && (c.roomId === roomId || (room?.type === 'command' && c.roomId === null)));
+  return s.crew.filter((c) => isFit(c) && (c.roomId === roomId || (room?.type === 'command' && c.roomId === null)));
 }
 
 /** Guards in Security Posts. They join every fight. */
 export function guards(s: StationState): CrewMember[] {
   const posts = new Set(s.rooms.filter((r) => r.type === 'security' && !r.breach).map((r) => r.id));
-  return s.crew.filter((c) => !c.away && c.health > 0 && c.roomId !== null && posts.has(c.roomId));
+  return s.crew.filter((c) => isFit(c) && c.roomId !== null && posts.has(c.roomId));
 }
+
+/** Raids get stronger as the station beats more of them. */
+export const raidStrength = (s: StationState): number => 1 + Math.min(RAID_GROWTH_MAX, s.stats.boardersRepelled * RAID_GROWTH);
 
 /** Pirates and aliens: arriving, fighting, stealing and moving around. */
 function applyBoarders(s: StationState, t: number): void {
@@ -386,9 +487,9 @@ function applyBoarders(s: StationState, t: number): void {
     const kind = s.incoming.kind;
     s.incoming = null;
     const room = pick(s, s.rooms);
-    const hp = BOARDER_HP[kind].base + BOARDER_HP[kind].perCrew * s.crew.length;
-    const count = randInt(s, 2, 4);
-    s.boarders = { kind, roomId: room.id, hp, maxHp: hp, count, moveIn: BOARDER_MOVE_SECONDS };
+    const hp = Math.round((BOARDER_HP[kind].base + BOARDER_HP[kind].perCrew * s.crew.length) * raidStrength(s));
+    const count = Math.min(MAX_BOARDERS, randInt(s, 2, 4) + Math.floor(s.crew.length / 12));
+    s.boarders = { kind, roomId: room.id, hp, maxHp: hp, count, moveIn: BOARDER_MOVE_SECONDS, moves: 0 };
     const who = kind === 'pirates' ? `${count} pirates cut through the hull` : `${count} aliens crawled out of a vent`;
     addLog(s, t, `Intruder alert! ${who} in the ${ROOM_TYPES[room.type].label}! Send crew to fight them.`, 'boarding');
     return;
@@ -432,11 +533,15 @@ function applyBoarders(s: StationState, t: number): void {
     for (const c of all) {
       for (const bp of equippedBlueprints(c)) chill = Math.max(chill, bp.chillBoarders ?? 0);
     }
-    // Boarders hit back, spread across everyone fighting, reduced by each defender's armor.
-    const rawHit = (BOARDER_DAMAGE[b.kind] * b.count * (1 - chill)) / all.length;
+    // Boarders hit back, reduced by each defender's armor.
+    // Half of it lands on whoever is in front (someone in the room, not a guard shooting from afar).
+    const rawHit = BOARDER_DAMAGE[b.kind] * b.count * (1 - chill) * raidStrength(s);
+    const front = fighters[0] ?? all[0];
     for (const c of all) {
-      const hit = rawHit * (1 - crewDefense(c));
+      const share = (1 - FRONT_SHARE) / all.length + (c === front ? FRONT_SHARE : 0);
+      const hit = rawHit * share * (1 - crewDefense(c));
       c.health = Math.max(0, Math.round((c.health - hit) * 100) / 100);
+      c.hurtBy = `fighting ${b.kind}`;
     }
     b.moveIn = BOARDER_MOVE_SECONDS;
     return;
@@ -447,6 +552,17 @@ function applyBoarders(s: StationState, t: number): void {
   }
   b.moveIn -= 1;
   if (b.moveIn <= 0) {
+    b.moves = (b.moves ?? 0) + 1;
+    if (room.type !== 'command' && !room.breach && chance(s, BOARDER_SABOTAGE)) {
+      room.breach = { hp: BREACH_HP, maxHp: BREACH_HP, ignored: 0 };
+      addLog(s, t, `The ${b.kind} tore open the hull in ${ROOM_TYPES[room.type].label} on their way out.`, 'breach');
+    }
+    if (b.moves >= BOARDER_MAX_MOVES) {
+      s.boarders = null;
+      s.morale = Math.max(10, Math.round((s.morale - 8) * 10) / 10);
+      addLog(s, t, `The ${b.kind} have left with everything they could carry. Nobody stopped them.`, 'boarding-left');
+      return;
+    }
     const next = s.rooms.filter((r) => roomsTouch(room, r));
     if (next.length) {
       const to = pick(s, next);

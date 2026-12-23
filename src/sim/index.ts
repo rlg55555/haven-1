@@ -5,4 +5,6 @@ export * from './state';
 export * from './tick';
 export * from './actions';
 export * from './goals';
+export * from './missions';
+export * from './missionEvents';
 export { rand } from './rng';

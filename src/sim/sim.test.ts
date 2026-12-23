@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { advance, applyAction, migrate, newStation, rates, roomAt, BREACH_HP } from './index';
+import {
+  advance, applyAction, migrate, newStation, rates, roomAt, step, choiceOdds,
+  BREACH_HP, BREACH_SPREAD, BREACH_SPREAD_WARNING, CRITICAL_SECONDS, MIN_SURVIVORS, MISSIONS, MISSION_ANSWER_SECONDS,
+  MISSION_EVENTS, SAVE_VERSION,
+} from './index';
+import type { Action, StationState } from './index';
 
 const T0 = 1_700_000_000_000;
 
@@ -126,7 +131,9 @@ describe('actions', () => {
     if (!r.ok) return;
     expect(r.state.resources.fuel).toBe(10);
     const scrapBefore = r.state.resources.scrap;
-    const back = advance(r.state, T0 + 61_000);
+    // The ship stops its clock for each decision. With no answer, the crew choose the careful option.
+    const back = r.state;
+    for (let i = 0; i < 400 && back.mission; i++) advance(back, back.lastTick + 1000);
     expect(back.mission).toBeNull();
     expect(back.crew.find((c) => c.id === pilot.id)!.away).toBe(false);
     expect(back.resources.scrap).toBeGreaterThan(scrapBefore);
@@ -357,14 +364,17 @@ describe('harvests, crew level-ups, and workshop crafting', () => {
     expect(solarAfter.rushRisk).toBeGreaterThan(riskBefore);
   });
 
-  it('v2 saves migrate cleanly to v4 with looks, gear, parts, harvest, and room width fields', () => {
+  it('v2 saves migrate cleanly to the current version with looks, gear, parts, harvest, and room width fields', () => {
     const old: any = JSON.parse(JSON.stringify(newStation(T0, 55)));
     old.v = 2;
     delete old.parts; delete old.inventory; delete old.morale; delete old.nextGearId;
     for (const r of old.rooms) { delete r.width; delete r.harvest; delete r.harvestReady; delete r.rushRisk; delete r.craft; }
     for (const c of old.crew) { delete c.level; delete c.xp; delete c.pendingLevelUps; delete c.look; delete c.gear; }
     const m = migrate(old);
-    expect(m.v).toBe(4);
+    expect(m.v).toBe(SAVE_VERSION);
+    expect(m.crew[0].critical).toBeNull();
+    expect(m.crew[0].injury).toBe(0);
+    expect(m.memorial).toEqual([]);
     expect(m.parts.chips).toBeGreaterThanOrEqual(0);
     expect(m.inventory.length).toBeGreaterThan(0);
     expect(m.rooms.every((r) => r.width === 1)).toBe(true);
@@ -414,5 +424,189 @@ describe('harvests, crew level-ups, and workshop crafting', () => {
     if (!l2.ok) return;
     expect(roomAt(l2.state, 0, 3)?.type).toBe('lift');
     expect(roomAt(l2.state, 0, 4)?.type).toBe('lift');
+  });
+});
+
+describe('injuries, death and spreading trouble', () => {
+  const quiet = (seed: number) => {
+    const s = newStation(T0, seed);
+    s.createdAt = T0 + 1e9; // no random meteorites or raids
+    return s;
+  };
+  const play = (s: StationState, seconds: number) => { for (let i = 0; i < seconds; i++) step(s, true); return s; };
+  const act = (s: StationState, a: Action) => {
+    const r = applyAction(s, a);
+    if (!r.ok) throw new Error(r.error);
+    return r.state;
+  };
+
+  it('nobody dies without a warning and the full time to act', () => {
+    const s = quiet(101);
+    const c = s.crew[0];
+    c.health = 0;
+    c.hurtBy = 'fighting pirates';
+    play(s, 1);
+    expect(c.critical).toBe(CRITICAL_SECONDS);
+    expect(s.log.some((e) => e.tag === 'critical')).toBe(true);
+    play(s, CRITICAL_SECONDS - 1);
+    expect(s.crew.length).toBe(4);
+    play(s, 1);
+    expect(s.crew.length).toBe(3);
+    expect(s.memorial[0]).toMatchObject({ name: c.name, cause: 'fighting pirates' });
+  });
+
+  it('a crewmate can save them, and they come back injured', () => {
+    let s = quiet(102);
+    s.crew[0].health = 0;
+    play(s, 100);
+    s = act(s, { type: 'treat', crewId: s.crew[0].id, medicId: s.crew[1].id });
+    expect(applyAction(s, { type: 'assign', crewId: s.crew[1].id, roomId: null }).ok).toBe(false); // busy
+    play(s, 100); // longer than the 80 seconds that were left: treatment stops the clock
+    expect(s.crew.length).toBe(4);
+    expect(s.crew[0].critical).toBeNull();
+    expect(s.crew[0].injury).toBeGreaterThan(0);
+    expect(s.crew[1].treating).toBeNull();
+    expect(applyAction(s, { type: 'launchMission', kind: 'debris', crewIds: [s.crew[0].id] }).ok).toBe(false);
+  });
+
+  it('nobody gets closer to dying while nobody is playing', () => {
+    const s = quiet(103);
+    s.crew[0].health = 0;
+    play(s, 10);
+    const left = s.crew[0].critical!;
+    for (let i = 0; i < 3600; i++) step(s, false);
+    expect(s.crew[0].critical).toBe(left);
+    expect(s.crew.length).toBe(4);
+  });
+
+  it('the last crew always pull through, so a station can recover', () => {
+    const s = quiet(104);
+    for (const c of s.crew) c.health = 0;
+    play(s, CRITICAL_SECONDS + 5);
+    expect(s.crew.length).toBe(MIN_SURVIVORS);
+    expect(s.crew.every((c) => c.health > 0)).toBe(true);
+  });
+
+  it('a shortage never takes the whole crew at once', () => {
+    const s = quiet(110);
+    for (const r of s.rooms) if (r.type !== 'command') r.breach = { hp: 1e6, maxHp: 1e6 };
+    s.resources.oxygen = 0;
+    let most = 0;
+    for (let i = 0; i < 900; i++) { step(s, true); most = Math.max(most, s.crew.filter((c) => c.critical !== null).length); }
+    expect(most).toBe(1);
+    expect(s.log.some((e) => e.tag === 'shortage')).toBe(true);
+  });
+
+  it('a dead crew member leaves their gear behind', () => {
+    let s = quiet(105);
+    const id = s.crew[0].id;
+    s = act(s, { type: 'equipGear', crewId: id, gearId: s.inventory[0].id });
+    const items = s.inventory.length;
+    s.crew[0].health = 0;
+    play(s, CRITICAL_SECONDS + 2);
+    expect(s.crew.some((c) => c.id === id)).toBe(false);
+    expect(s.inventory.length).toBe(items + 1);
+  });
+
+  it('an ignored breach warns, then spreads; an attended one does not', () => {
+    const s = quiet(106);
+    const solar = roomAt(s, 1, 2)!;
+    for (const c of s.crew) if (c.roomId === solar.id) c.roomId = null;
+    solar.breach = { hp: BREACH_HP, maxHp: BREACH_HP };
+    play(s, BREACH_SPREAD_WARNING);
+    expect(s.log.some((e) => e.tag === 'breach-warning')).toBe(true);
+    expect(s.rooms.filter((r) => r.breach).length).toBe(1);
+    play(s, BREACH_SPREAD - BREACH_SPREAD_WARNING);
+    expect(s.rooms.filter((r) => r.breach).length).toBe(2);
+  });
+
+  it('resting crew fix breaches in rooms where nobody works', () => {
+    let s = quiet(107);
+    s.resources.scrap = 100;
+    s = act(s, { type: 'build', roomType: 'storage', col: 0, row: 3 });
+    const store = roomAt(s, 0, 3)!;
+    store.breach = { hp: BREACH_HP, maxHp: BREACH_HP };
+    s.crew[0].roomId = null;
+    play(s, 60);
+    expect(store.breach).toBeNull();
+  });
+
+  it('undefended boarders leave in the end', () => {
+    const s = quiet(108);
+    for (const c of s.crew) c.away = true;
+    s.boarders = { kind: 'pirates', roomId: s.rooms[1].id, hp: 500, maxHp: 500, count: 3, moveIn: 5 };
+    play(s, 200);
+    expect(s.boarders).toBeNull();
+    expect(s.log.some((e) => e.tag === 'boarding-left')).toBe(true);
+  });
+
+  it('older saves get quiet time and nobody starts out dying', () => {
+    const old: any = JSON.parse(JSON.stringify(quiet(109)));
+    old.v = 4;
+    delete old.memorial; delete old.shortages;
+    for (const c of old.crew) { delete c.critical; delete c.treatLeft; delete c.treating; delete c.injury; delete c.hurtBy; c.health = 0; }
+    const m = migrate(old);
+    expect(m.crew.every((c) => c.health >= 40 && c.critical === null)).toBe(true);
+    expect(m.calmUntil).toBeGreaterThanOrEqual(m.lastTick + 600_000);
+  });
+});
+
+describe('mission decisions', () => {
+  const launch = (seed: number, kind = 'debris') => {
+    const s = newStation(T0, seed);
+    s.createdAt = T0 + 1e9;
+    s.resources.fuel = 200;
+    const r = applyAction(s, { type: 'launchMission', kind, crewIds: s.crew.slice(0, 2).map((c) => c.id) });
+    if (!r.ok) throw new Error(r.error);
+    return r.state;
+  };
+  const untilEvent = (s: StationState) => { for (let i = 0; i < 300 && !s.mission?.event; i++) step(s, true); return s; };
+
+  it('every event has exactly one safe choice, and it never hurts anyone', () => {
+    const ids = new Set(MISSION_EVENTS.map((e) => e.id));
+    expect(ids.size).toBe(MISSION_EVENTS.length);
+    for (const e of MISSION_EVENTS) {
+      const safe = e.choices.filter((c) => c.safe);
+      expect(safe.length, e.id).toBe(1);
+      expect(safe[0].odds, e.id).toBe(1);
+      expect(safe[0].good.damage ?? 0, e.id).toBe(0);
+      for (const c of e.choices) if (c.odds < 1) expect(c.bad, `${e.id}: ${c.label}`).toBeTruthy();
+      for (const k of e.where ?? []) expect(MISSIONS[k], `${e.id}: ${k}`).toBeTruthy();
+    }
+  });
+
+  it('the ship waits for an answer, and an answer can only be given once', () => {
+    const s = untilEvent(launch(201));
+    const ev = s.mission!.event!;
+    const left = s.mission!.remaining;
+    for (let i = 0; i < 30; i++) step(s, true);
+    expect(s.mission!.remaining).toBe(left);
+    const r = applyAction(s, { type: 'missionChoice', eventId: ev.id, choice: 0 });
+    if (!r.ok) throw new Error(r.error);
+    expect(r.state.mission!.journal.length).toBe(1);
+    expect(applyAction(r.state, { type: 'missionChoice', eventId: ev.id, choice: 0 }).ok).toBe(false);
+  });
+
+  it('with no answer the crew take the careful option and get home unhurt', () => {
+    const s = untilEvent(launch(202, 'derelict'));
+    for (let i = 0; i < 180 + 3 * (MISSION_ANSWER_SECONDS + 5) && s.mission; i++) step(s, true);
+    expect(s.mission).toBeNull();
+    expect(s.crew.every((c) => !c.away && c.health > 90)).toBe(true);
+  });
+
+  it('missions finish safely while nobody is playing', () => {
+    const s = launch(203, 'alienRelay');
+    for (let i = 0; i < 400; i++) step(s, false);
+    expect(s.mission).toBeNull();
+    expect(s.crew.every((c) => c.critical === null)).toBe(true);
+  });
+
+  it('skill improves the odds', () => {
+    const s = launch(204);
+    const choice = MISSION_EVENTS.find((e) => e.id === 'coolant')!.choices[0];
+    for (const c of s.crew) { c.skills.eng = 2; c.skills.pil = 5; }
+    const low = choiceOdds(s, s.mission!, choice);
+    s.crew[0].skills.eng = 9;
+    expect(choiceOdds(s, s.mission!, choice)).toBeGreaterThan(low);
   });
 });

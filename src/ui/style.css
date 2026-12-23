@@ -166,3 +166,10 @@ select, input[type=text] { font: inherit; font-size: 16px; background: var(--bg)
 .slot-grid { display: grid; gap: 6px; margin: 8px 0; }
 .gear-badges { display: inline-flex; gap: 4px; margin-left: 6px; font-size: 13px; }
 .overdrive-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+
+/* ---------- urgent strips under the goal, treatment and mission choices ---------- */
+.crisis { display: block; width: 100%; margin-top: 4px; text-align: left; background: #4a1216f2; border: 1px solid var(--bad); border-radius: 8px; padding: 8px 10px; font-size: 14px; color: #fff; }
+.crisis.calm { background: #0b2533f2; border-color: var(--cyan); }
+.btn.treat { display: block; width: 100%; margin-top: 8px; }
+.btn.choice { display: block; width: 100%; margin: 8px 0; text-align: left; white-space: normal; background: var(--panel); }
+.btn.choice .muted { display: block; }

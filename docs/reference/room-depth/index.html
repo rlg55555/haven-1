@@ -1,5 +1,5 @@
 <!-- Rough demo of real room depth, for reference only. Not part of the game. Run "npm run dev" and open /docs/reference/room-depth/index.html.
-     All rooms share ONE World3D and ONE camera, so walls, floors and ceilings slide in and out of view as you pan. Try view(230, 270, 412) in the console. -->
+     All rooms share ONE World3D and ONE camera, so walls, floors and ceilings slide in and out of view as you pan. Try view(120, 70, 250) in the console for the Command Deck, which holds a model exported from Blender. -->
 <body style="margin:0;background:#000"><script src="../../../node_modules/phaser/dist/phaser.min.js"></script><script>
 const RW=240,RH=135,D=120,VW=412*2,VH=700*2;
 const ROOMS=[ // name, wall, floor, trim, accent
@@ -8,12 +8,12 @@ const ROOMS=[ // name, wall, floor, trim, accent
 ['storage',0x59604a,0x34382c,0x1e2119,0xd6e06a],['lab',0xdcd8e8,0x8a84a4,0x3b3654,0x9a7cf0],['salvage',0x4b5058,0x2c3036,0x181b1f,0xffb347],
 ['hydro',0xe2ebdc,0x7f967a,0x33472f,0x58c858],['solar',0x4a4436,0x2d2920,0x1a1712,0xffd84a],['workshop',0xe6d9c8,0x937c66,0x47382c,0xe8742c]];
 class S extends Phaser.Scene{
- preload(){this.load.setPath('');}
+ preload(){this.load.json('con','../blender/example_console.json');}
  tex(key,w,h,fn){const t=this.textures.createCanvas(key,w,h);fn(t.getContext());t.refresh();}
  create(){
   const hex=c=>'#'+c.toString(16).padStart(6,'0');const sh=(c,f)=>{const r=Math.min(255,(c>>16)*f)|0,g=Math.min(255,((c>>8)&255)*f)|0,b=Math.min(255,(c&255)*f)|0;return hex(r<<16|g<<8|b)};
   const w=this.world=this.add.world3D(VW/2,VH/2,VW,VH);w.setBackgroundColor(0x05070f);
-  w.setAmbientColor(0xffffff);
+  w.setAmbientColor(0xb0b4bc);w.setDirectionalLight(-0.45,-0.7,-0.55,0xffffff,0.55);
   ROOMS.forEach((r,i)=>{const [n,wall,fl,trim,ac]=r;const c=i%3,ro=(i/3)|0;const x=c*RW,y=-ro*RH;
    this.tex('w'+n,960,540,g=>{g.fillStyle=sh(wall,1);g.fillRect(0,0,960,540);g.fillStyle=sh(wall,.8);g.fillRect(0,360,960,180);g.strokeStyle=sh(wall,.55);g.lineWidth=5;for(let k=0;k<=4;k++){g.strokeRect(k*240,0,240,360)}g.fillStyle=hex(ac);g.fillRect(0,352,960,10);
     g.fillStyle=sh(trim,1);g.fillRect(330,70,300,190);g.fillStyle=hex(0x0a1230);g.fillRect(345,85,270,160);g.fillStyle='#fff';for(let s=0;s<30;s++)g.fillRect(350+(s*97)%260,90+(s*53)%150,3,3);});
@@ -31,8 +31,9 @@ class S extends Phaser.Scene{
    // furniture
    this.tex('m'+n,64,64,g=>{g.fillStyle=sh(trim,1.7);g.fillRect(0,0,64,64);g.strokeStyle=hex(ac);g.lineWidth=5;g.strokeRect(3,3,58,58)});
    const bx=(px,pz,bw,bh,bd)=>w.addBox(x+px,y0+bh/2+.1,pz,bw,bh,bd,'m'+n);
-   bx(42,-88,46,62,34);bx(120,-96,70,26,24);bx(200,-76,36,44,36);
-   // crew
+   if(n!=='command')bx(42,-88,46,62,34);if(n!=='command')bx(120,-96,70,26,24);if(n!=='command')bx(200,-76,36,44,36);
+   if(n==='command'){const m=this.cache.json.get('con');for(const k of ['lit','glow']){const p=m[k];w.createGeometry('con'+k,p.vertices,null,null,p.normals,p.colors);const q=w.addMesh(cx,y0,-72,'con'+k);if(k==='glow')q.setLighting(false);}}
+  // crew
    [[84,-14],[168,-14]].forEach(([px,pz],k)=>{const s=k?0xd9763a:0x3f7fd0;w.addBox(x+px,y0+9,pz,11,18,7).setTint(0x2a2f3a);w.addBox(x+px,y0+29,pz,16,22,9).setTint(s);w.addSphere(x+px,y0+46,pz,7,null,null,14).setTint(0xe0b090)});
   });
   window.view=(camX,camY,wide)=>{const vh=wide*VH/VW,dist=wide*1.1;const c=w.camera;c.setPosition(camX,-camY,dist);c.setRotation(0,0,0);c.setPerspective(2*Math.atan(vh/2/dist)*180/Math.PI,1,5000);window.front=null};

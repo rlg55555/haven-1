@@ -16,26 +16,35 @@ export function shade(c: number, f: number): number {
   return (r << 16) | (g << 8) | b;
 }
 
-const MALE_FIRST_NAMES = new Set([
-  'Bo', 'Dev', 'Eli', 'Gus', 'Ivo', 'Jax', 'Leo', 'Nico', 'Rex', 'Sol', 'Uri', 'Zed',
-]);
-const FEMALE_FIRST_NAMES = new Set([
-  'Ada', 'Cass', 'Hana', 'Kira', 'Mira', 'Oona', 'Tess', 'Vera', 'Yuki',
-]);
-
 /**
- * Deterministic 1..12 index mapping each crew member to a rig & portrait:
- * 01..08 = female Nano Banana rigs, 09..12 = male articulated rigs!
- * Matches male names to male sprites and female names to female sprites (unisex alternates cleanly).
+ * Deterministic 1..14 index mapping each crew member to a full-body Nano Banana rig & portrait:
+ * 01..08 = female Nano Banana rigs, 09..14 = 6 unique male Nano Banana rigs (diverse ages, builds & ethnicities)!
+ * Matches male names to male sprites and female names to female sprites, spreading indices evenly so
+ * consecutive crew of the same gender get distinct faces, ages, ethnicities, and body shapes!
  */
+const MALE_NAME_LIST = ['Bo', 'Dev', 'Eli', 'Gus', 'Ivo', 'Jax', 'Leo', 'Nico', 'Rex', 'Sol', 'Uri', 'Zed'];
+const FEMALE_NAME_LIST = ['Ada', 'Cass', 'Hana', 'Kira', 'Mira', 'Oona', 'Tess', 'Vera', 'Yuki'];
+
 export function crewArtIndex(c: Pick<CrewMember, 'id' | 'name'>): number {
   const first = (c.name ?? '').split(' ')[0];
-  let isMale = false;
-  if (MALE_FIRST_NAMES.has(first)) isMale = true;
-  else if (FEMALE_FIRST_NAMES.has(first)) isMale = false;
-  else isMale = c.id % 2 === 1;
-  if (isMale) return 9 + (Math.max(0, c.id - 1) % 4); // 9..12
-  return 1 + (Math.max(0, c.id - 1) % 8);            // 1..8
+  const mIdx = MALE_NAME_LIST.indexOf(first);
+  const fIdx = FEMALE_NAME_LIST.indexOf(first);
+  if (mIdx >= 0) return 9 + ((mIdx + c.id) % 6); // 9..14 spread cleanly across all 6 diverse male builds!
+  if (fIdx >= 0) return 1 + ((fIdx + c.id) % 8); // 1..8
+  return c.id % 2 === 1 ? (9 + (c.id % 6)) : (1 + (c.id % 8));
+}
+
+/** Per-character body height/build multiplier so crew visibly vary in stature (kid mechanic vs heavy security vs tall scientist). */
+export function crewBodyScale(artIdx: number): number {
+  switch (artIdx) {
+    case 9:  return 1.03; // Older stocky Chief Engineer
+    case 10: return 1.00; // Lean athletic Pilot
+    case 11: return 1.01; // Muscular Botanist
+    case 12: return 1.05; // Tall lanky Research Scientist
+    case 13: return 1.07; // Broad powerhouse Security Chief
+    case 14: return 0.86; // 11-year-old Boy Junior Mechanic
+    default: return 0.97; // Female crew rigs
+  }
 }
 
 /** Path to a crew member's portrait (for HTML Crew Cards, Roster & Escape Pods). */
@@ -44,7 +53,7 @@ export function crewPortraitUrl(c: Pick<CrewMember, 'id' | 'name'>): string {
   return `./art/crew/portrait-crew-${n}.png`;
 }
 
-/** Perspective box corners for a 2.5D cutaway room. */
+/** Perspective box corners for a deep 2.5D/3D cutaway room diorama. */
 export interface RoomBox3D {
   w: number;
   h: number;
@@ -57,14 +66,16 @@ export interface RoomBox3D {
 }
 
 export function computeRoomBox3D(w: number, h: number, ox: number, oy: number): RoomBox3D {
-  const ix = w * 0.11;
-  const iy = h * 0.14;
-  const px = -ox * 20;
-  const py = -oy * 12;
-  const bx0 = Phaser.Math.Clamp(ix + px, 6, w * 0.36);
-  const bx1 = Phaser.Math.Clamp(w - ix + px, w * 0.64, w - 6);
-  const by0 = Phaser.Math.Clamp(iy + py, 6, h * 0.36);
-  const by1 = Phaser.Math.Clamp(h - iy + py, h * 0.66, h - 6);
+  // Deep architectural perspective recess: inner walls swing wide open as you pan across the station!
+  const ix = Math.min(32, w * 0.145);
+  const iy = 18;
+  const px = -ox * 26;
+  const py = -oy * 15;
+  const maxSide = Math.min(58, w * 0.30);
+  const bx0 = Phaser.Math.Clamp(ix + px, 4, maxSide);
+  const bx1 = Phaser.Math.Clamp(w - ix + px, w - maxSide, w - 4);
+  const by0 = Phaser.Math.Clamp(iy + py, 3, 35);
+  const by1 = Phaser.Math.Clamp(h - iy + py, h - 35, h - 3);
   return { w, h, bx0, by0, bx1, by1, ox, oy };
 }
 
@@ -162,9 +173,10 @@ export function drawStationHull(
 }
 
 /**
- * Draws lightweight, live animated lighting & atmospheric motion on top of a
- * Nano Banana illustrated room (subtle 3D angled side-wall depth bevels,
- * volumetric ceiling glow, rising O2 bubbles, forge flicker, radar sweep, etc.).
+ * Draws a true deep 3D recessed perspective box shell (angled side walls with airlock hatches,
+ * vaulted ceiling with overhead lighting & zero-G grab-rails, grated floor deck with converging ribs,
+ * mounted ISS-style cyan foot-holds on floor/ceiling/walls, and live zero-G room atmosphere!)
+ * seamlessly framing the recessed Nano Banana room interior!
  */
 export function drawRoomAtmosphereOverlay(
   g: G,
@@ -173,82 +185,243 @@ export function drawRoomAtmosphereOverlay(
   timeSec: number,
   active: boolean,
   powered: boolean,
-  mergeLeft: boolean,
-  mergeRight: boolean,
+  hasLeftNeighbor: boolean,
+  hasRightNeighbor: boolean,
+  span = 1,
 ) {
-  const { w, h, ox, oy } = box;
+  const { w, h, bx0, by0, bx1, by1 } = box;
+  const bw = bx1 - bx0;
+  const bh = by1 - by0;
   const def = ROOM_TYPES[type];
   const pulse = 0.5 + 0.5 * Math.sin(timeSec * 2.8);
+  const dim = powered ? 1 : 0.42;
 
   g.clear();
 
-  // 1. Dynamic 2.5D inner cutaway edge shadows (thickens on the side you're peering toward!)
-  const leftBevel = mergeLeft ? 0 : Phaser.Math.Clamp(6 + ox * 9, 2, 16);
-  const rightBevel = mergeRight ? 0 : Phaser.Math.Clamp(6 - ox * 9, 2, 16);
-  const topBevel = Phaser.Math.Clamp(5 + oy * 6, 2, 12);
-  const botBevel = Phaser.Math.Clamp(5 - oy * 6, 2, 12);
+  // Helper: interpolate along the 3D depth axis (t=0 at front cutaway frame, t=1 at recessed back wall)
+  const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
-  if (leftBevel > 0) quad(g, 0, 0, leftBevel, topBevel, leftBevel, h - botBevel, 0, h, 0x050811, 0.28);
-  if (rightBevel > 0) quad(g, w, 0, w - rightBevel, topBevel, w - rightBevel, h - botBevel, w, h, 0x050811, 0.28);
-  quad(g, 0, 0, w, 0, w - rightBevel, topBevel, leftBevel, topBevel, 0x04070f, 0.22);
-  quad(g, 0, h, w, h, w - rightBevel, h - botBevel, leftBevel, h - botBevel, 0x060a14, 0.18);
-
-  if (!powered) {
-    g.fillStyle(0x03060f, 0.58).fillRect(0, 0, w, h);
+  if (type === 'lift') {
+    // 3D recessed vertical Zero-G Transfer Tube bevels
+    const wallCol = shade(0x16243a, dim);
+    quad(g, 0, 0, bx0 * 0.65, by0 * 0.5, bx0 * 0.65, h - (h - by1) * 0.5, 0, h, wallCol, 0.92);
+    quad(g, w, 0, w - (w - bx1) * 0.65, by0 * 0.5, w - (w - bx1) * 0.65, h - (h - by1) * 0.5, w, h, shade(wallCol, 0.85), 0.92);
+    g.lineStyle(1.5, 0x38bdf8, 0.45 + 0.25 * pulse)
+      .lineBetween(bx0 * 0.65, 0, bx0 * 0.65, h)
+      .lineBetween(w - (w - bx1) * 0.65, 0, w - (w - bx1) * 0.65, h);
     return;
   }
 
-  // 2. Subtle animated volumetric light wash & live motion accents per room type
+  // Room-themed 3D architectural bulkhead palette (distinct per room!)
+  const wallBase = shade(def.wallColor, 1.15 * dim);
+  const wallLeft = shade(wallBase, 1.08);
+  const wallRight = shade(wallBase, 0.86);
+  const ceilCol = shade(def.wallColor, 0.72 * dim);
+  const floorCol = shade(def.wallColor, 0.96 * dim);
+  const accentCol = shade(def.color, dim);
+  const glowCol = powered ? def.glowColor : 0x334155;
+
+  // 1. OPAQUE 3D PERSPECTIVE CEILING, FLOOR & SIDE WALL TRAPEZOIDS connecting front frame to recessed back wall!
+  quad(g, 0, 0, w, 0, bx1, by0, bx0, by0, ceilCol, 1);
+  quad(g, 0, h, w, h, bx1, by1, bx0, by1, floorCol, 1);
+  quad(g, 0, 0, bx0, by0, bx0, by1, 0, h, wallLeft, 1);
+  quad(g, w, 0, bx1, by0, bx1, by1, w, h, wallRight, 1);
+
+  // Subtle ambient occlusion shading near the back-wall corner seams for real 3D recessed depth
+  const aoDepth = 0.42;
+  quad(g, lerp(0, bx0, aoDepth), lerp(0, by0, aoDepth), bx0, by0, bx0, by1, lerp(0, bx0, aoDepth), lerp(h, by1, aoDepth), 0x02040a, 0.36);
+  quad(g, lerp(w, bx1, aoDepth), lerp(0, by0, aoDepth), bx1, by0, bx1, by1, lerp(w, bx1, aoDepth), lerp(h, by1, aoDepth), 0x02040a, 0.40);
+  quad(g, lerp(0, bx0, aoDepth), lerp(0, by0, aoDepth), lerp(w, bx1, aoDepth), lerp(0, by0, aoDepth), bx1, by0, bx0, by0, 0x02040a, 0.34);
+  quad(g, lerp(0, bx0, aoDepth), lerp(h, by1, aoDepth), lerp(w, bx1, aoDepth), lerp(h, by1, aoDepth), bx1, by1, bx0, by1, 0x02040a, 0.30);
+
+  // 2. 3D PERSPECTIVE STRUCTURAL RIBS converging from front aperture into the recessed back wall
+  const bayDivs = Math.max(4, span * 4);
+  g.lineStyle(1.3, 0x060a14, 0.65);
+  for (let i = 1; i < bayDivs; i++) {
+    const f = i / bayDivs;
+    // Ceiling converging ribs
+    g.lineBetween(w * f, 0, bx0 + bw * f, by0);
+    // Floor deck converging ribs (metallic grate perspective lines!)
+    g.lineBetween(w * f, h, bx0 + bw * f, by1);
+  }
+  // Cross-depth panel seams on ceiling & floor (t = 0.52)
+  g.lineStyle(1, 0x0a1020, 0.45);
+  g.lineBetween(lerp(0, bx0, 0.52), lerp(0, by0, 0.52), lerp(w, bx1, 0.52), lerp(0, by0, 0.52));
+  g.lineBetween(lerp(0, bx0, 0.52), lerp(h, by1, 0.52), lerp(w, bx1, 0.52), lerp(h, by1, 0.52));
+
+  // 3. LEFT & RIGHT 3D ANGLED WALL DETAILS: structural ribs, glowing conduits, airlock hatches & wall zero-G holds!
+  const drawSideWallDetails = (isLeft: boolean, hasDoor: boolean) => {
+    const fx = isLeft ? 0 : w;
+    const rx = isLeft ? bx0 : bx1;
+    const depthW = Math.abs(rx - fx);
+    if (depthW < 5) return;
+
+    // Vertical structural ribs at depth t = 0.35 and t = 0.72
+    g.lineStyle(1.2, 0x050811, 0.65);
+    for (const t of [0.35, 0.72]) {
+      const px = lerp(fx, rx, t);
+      g.lineBetween(px, lerp(0, by0, t), px, lerp(h, by1, t));
+    }
+
+    // Glowing color-coded conduit pipe running from front to back along upper wall
+    if (powered) {
+      g.lineStyle(2.2, accentCol, 0.82);
+      g.lineBetween(lerp(fx, rx, 0.08), lerp(h * 0.20, by0 + bh * 0.20, 0.08), lerp(fx, rx, 0.94), lerp(h * 0.20, by0 + bh * 0.20, 0.94));
+      g.lineStyle(1.4, glowCol, 0.75);
+      g.lineBetween(lerp(fx, rx, 0.08), lerp(h * 0.84, by0 + bh * 0.84, 0.08), lerp(fx, rx, 0.94), lerp(h * 0.84, by0 + bh * 0.84, 0.94));
+    }
+
+    // Recessed 3D perspective Zero-G Airlock Hatch leading to adjacent room!
+    if (hasDoor && depthW >= 10) {
+      const t0 = 0.24, t1 = 0.82;
+      const x0 = lerp(fx, rx, t0), x1 = lerp(fx, rx, t1);
+      const y0Top = lerp(h * 0.28, by0 + bh * 0.28, t0);
+      const y0Bot = lerp(h * 0.82, by0 + bh * 0.82, t0);
+      const y1Top = lerp(h * 0.28, by0 + bh * 0.28, t1);
+      const y1Bot = lerp(h * 0.82, by0 + bh * 0.82, t1);
+      // Outer hatch collar + dark recessed airlock tunnel
+      quad(g, x0, y0Top, x1, y1Top, x1, y1Bot, x0, y0Bot, shade(0x1e293b, dim), 0.95);
+      const mx0 = lerp(fx, rx, 0.34), mx1 = lerp(fx, rx, 0.72);
+      const my0T = lerp(h * 0.34, by0 + bh * 0.34, 0.34);
+      const my0B = lerp(h * 0.76, by0 + bh * 0.76, 0.34);
+      const my1T = lerp(h * 0.34, by0 + bh * 0.34, 0.72);
+      const my1B = lerp(h * 0.76, by0 + bh * 0.76, 0.72);
+      quad(g, mx0, my0T, mx1, my1T, mx1, my1B, mx0, my0B, 0x070d1a, 0.95);
+      // Glowing airlock status indicator bar above hatch
+      if (powered) {
+        g.lineStyle(2, glowCol, 0.95).lineBetween(x0, y0Top - 3, x1, y1Top - 3);
+      }
+    }
+
+    // Yellow EVA vertical grab-rail + Cyan wall foot-restraint loop mounted on the 3D angled wall!
+    if (depthW >= 11) {
+      const rt = 0.50;
+      const rxRail = lerp(fx, rx, rt);
+      const ryTop = lerp(h * 0.32, by0 + bh * 0.32, rt);
+      const ryBot = lerp(h * 0.68, by0 + bh * 0.68, rt);
+      g.lineStyle(2.4, 0xfacc15, 0.92).lineBetween(rxRail, ryTop, rxRail, ryBot);
+      g.fillStyle(0x94a3b8, 1).fillCircle(rxRail, ryTop, 1.8).fillCircle(rxRail, ryBot, 1.8);
+    }
+  };
+  drawSideWallDetails(true, hasLeftNeighbor);
+  drawSideWallDetails(false, hasRightNeighbor);
+
+  // 4. CEILING OVERHEAD LIGHTING + ZERO-G HANDRAILS & CEILING FOOT-HOLDS (in 3D perspective!)
+  const ceilMidY = by0 * 0.52;
+  if (powered && by0 >= 6) {
+    // Glowing overhead LED strip lights along the recessed ceiling
+    for (let i = 0; i < span; i++) {
+      const lx0 = lerp(i * (w / span) + 28, bx0 + (i / span) * bw + 18, 0.52);
+      const lx1 = lerp((i + 1) * (w / span) - 28, bx0 + ((i + 1) / span) * bw - 18, 0.52);
+      g.lineStyle(3.2, glowCol, 0.85).lineBetween(lx0, ceilMidY, lx1, ceilMidY);
+      g.lineStyle(1.2, 0xffffff, 0.75).lineBetween(lx0 + 4, ceilMidY, lx1 - 4, ceilMidY);
+    }
+  }
+
+  // Yellow ISS-style Zero-G EVA Handrails + Cyan Foot-Restraint Loops mounted across BOTH Ceiling AND Floor!
+  const drawZeroGHolds = () => {
+    const ceilRailY = by0 + 3.5;
+    const floorRailY = by1 - 3.5;
+    for (let i = 0; i < span; i++) {
+      const bayX0 = bx0 + (i / span) * bw;
+      const bayW = bw / span;
+
+      // Overhead yellow EVA handrail bar (mounted along recessed ceiling edge!)
+      g.lineStyle(2.2, 0xfacc15, 0.92).lineBetween(bayX0 + bayW * 0.14, ceilRailY, bayX0 + bayW * 0.86, ceilRailY);
+      for (const f of [0.16, 0.50, 0.84]) {
+        g.fillStyle(0x94a3b8, 1).fillRect(bayX0 + bayW * f - 1.5, ceilRailY - 3, 3, 4);
+      }
+
+      // Ceiling cyan ISS Foot-Restraint Loops (upside-down footholds for zero-G ceiling work!)
+      for (const f of [0.30, 0.70]) {
+        const fx = bayX0 + bayW * f;
+        g.fillStyle(0x0ea5e9, 0.9).fillRoundedRect(fx - 10, ceilRailY - 1, 20, 4.5, 2);
+        g.lineStyle(1.3, 0x7fdbff, 0.95).strokeRoundedRect(fx - 10, ceilRailY - 1, 20, 4.5, 2);
+      }
+
+      // Floor cyan ISS Foot-Restraint Loops + yellow toe-bar (for zero-G floor anchoring!)
+      g.lineStyle(2.0, 0xfacc15, 0.85).lineBetween(bayX0 + bayW * 0.12, floorRailY + 1, bayX0 + bayW * 0.88, floorRailY + 1);
+      for (const f of [0.24, 0.52, 0.78]) {
+        const fx = bayX0 + bayW * f;
+        g.fillStyle(0x0ea5e9, 0.92).fillRoundedRect(fx - 10, floorRailY - 3.5, 20, 4.5, 2);
+        g.lineStyle(1.3, 0x7fdbff, 0.95).strokeRoundedRect(fx - 10, floorRailY - 3.5, 20, 4.5, 2);
+      }
+    }
+  };
+  drawZeroGHolds();
+
+  // Crisp inner back-wall architectural frame line (locks the 3D box corners together!)
+  g.lineStyle(1.5, 0x050811, 0.85).strokeRect(bx0, by0, bw, bh);
+  if (powered) {
+    g.lineStyle(1, accentCol, 0.35).strokeRect(bx0 + 1, by0 + 1, bw - 2, bh - 2);
+  }
+
+  // Darken interior when unpowered
+  if (!powered) {
+    g.fillStyle(0x03060f, 0.56).fillRect(0, 0, w, h);
+    return;
+  }
+
+  // 5. LIVE ZERO-G FLOATING AMBIENT MOTES & ROOM-SPECIFIC ATMOSPHERIC EFFECTS!
   if (!active) return;
+
+  // Gentle weightless zero-G floating dust/light motes inside every active room
+  for (let m = 0; m < 3 * span; m++) {
+    const mx = bx0 + bw * (0.14 + ((m * 0.29 + 0.08) % 0.74)) + Math.sin(timeSec * 0.9 + m * 2.1) * 9;
+    const my = by0 + bh * (0.22 + ((m * 0.37 + 0.11) % 0.58)) + Math.cos(timeSec * 0.75 + m * 1.7) * 7;
+    g.fillStyle(glowCol, 0.38 + 0.22 * Math.sin(timeSec * 2 + m)).fillCircle(mx, my, 1.3);
+  }
 
   switch (type) {
     case 'lifesupport': {
-      // Rising glowing O2 bubbles inside the glass columns
-      for (let col = 0; col < 3; col++) {
-        const bx = w * (0.28 + col * 0.14);
-        for (let b = 0; b < 3; b++) {
-          const p = (timeSec * 0.45 + col * 0.27 + b * 0.33) % 1;
+      // Weightless glowing O2 micro-bubbles drifting inside glass columns
+      for (let col = 0; col < 3 * span; col++) {
+        const bx = bx0 + bw * ((col + 0.6) / (3 * span + 0.2));
+        for (let b = 0; b < 2; b++) {
+          const p = (timeSec * 0.42 + col * 0.27 + b * 0.5) % 1;
           g.fillStyle(0xbef2ff, 0.65 * (1 - p * 0.5))
-            .fillCircle(bx + Math.sin(timeSec * 3.5 + b + col) * 2.5, h * (0.76 - p * 0.44), 1.6);
+            .fillCircle(bx + Math.sin(timeSec * 3.2 + b + col) * 3, by0 + bh * (0.78 - p * 0.52), 1.6);
         }
       }
       break;
     }
+    case 'water': {
+      // Floating zero-G spheres of water shimmering softly!
+      for (let i = 0; i < 3 * span; i++) {
+        const wx = bx0 + bw * (0.20 + (i * 0.31) % 0.65) + Math.sin(timeSec * 1.2 + i * 2) * 7;
+        const wy = by0 + bh * (0.35 + (i * 0.27) % 0.40) + Math.cos(timeSec * 1.0 + i * 1.5) * 6;
+        g.fillStyle(0x7fdbff, 0.45).fillCircle(wx, wy, 2.6);
+        g.fillStyle(0xffffff, 0.75).fillCircle(wx - 0.8, wy - 0.8, 0.9);
+      }
+      break;
+    }
     case 'refinery': {
-      // Flickering warm furnace firelight wash on the right
-      g.fillStyle(0xf97316, 0.08 + 0.07 * Math.sin(timeSec * 10)).fillCircle(w * 0.72, h * 0.62, 46);
+      g.fillStyle(0xf97316, 0.08 + 0.07 * Math.sin(timeSec * 10)).fillCircle(bx0 + bw * 0.72, by0 + bh * 0.60, 42);
       break;
     }
     case 'workshop': {
-      // Subtle cyan hologram pulse + occasional welding spark on the right forge
-      g.fillStyle(0x2dd4bf, 0.06 + 0.05 * pulse).fillCircle(w * 0.32, h * 0.48, 36);
+      g.fillStyle(0x2dd4bf, 0.06 + 0.05 * pulse).fillCircle(bx0 + bw * 0.32, by0 + bh * 0.48, 34);
       if (Math.sin(timeSec * 8.5) > 0.55) {
-        const sx = w * 0.76 + Math.sin(timeSec * 23) * 8;
-        const sy = h * 0.62 + Math.cos(timeSec * 19) * 6;
-        g.fillStyle(0xffe066, 0.9).fillCircle(sx, sy, 2);
+        const sx = bx0 + bw * 0.74 + Math.sin(timeSec * 23) * 8;
+        const sy = by0 + bh * 0.58 + Math.cos(timeSec * 19) * 6;
+        g.fillStyle(0xffe066, 0.92).fillCircle(sx, sy, 2);
       }
       break;
     }
     case 'lab': {
-      // Hologram glow pulse in center
-      g.fillStyle(0xc084fc, 0.08 + 0.06 * pulse).fillCircle(w * 0.50, h * 0.46, 40);
+      g.fillStyle(0xc084fc, 0.08 + 0.06 * pulse).fillCircle(bx0 + bw * 0.50, by0 + bh * 0.46, 38);
       break;
     }
     case 'hydro': {
-      // Soft magenta grow-light bloom
-      g.fillStyle(0xe879f9, 0.07 + 0.04 * pulse).fillRect(w * 0.12, h * 0.16, w * 0.76, h * 0.62);
+      g.fillStyle(0xe879f9, 0.07 + 0.04 * pulse).fillRect(bx0 + 4, by0 + 4, bw - 8, bh - 8);
       break;
     }
     case 'solar': {
-      // Warm sunlit shimmer
-      g.fillStyle(0xffe066, 0.06 + 0.04 * pulse).fillRect(w * 0.14, h * 0.18, w * 0.72, h * 0.62);
+      g.fillStyle(0xffe066, 0.06 + 0.04 * pulse).fillRect(bx0 + 4, by0 + 4, bw - 8, bh - 8);
       break;
     }
-    default: {
-      // Gentle overhead fixture breathing light
-      g.fillStyle(def.glowColor, 0.04 + 0.03 * pulse).fillRect(w * 0.2, 6, w * 0.6, 12);
+    default:
       break;
-    }
   }
 }
 

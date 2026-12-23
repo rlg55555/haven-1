@@ -13,9 +13,10 @@ import type { CrewMember, Room, RoomTypeId, StationState } from '../sim';
 import type { StationStore } from '../sync/store';
 import { play } from '../ui/sfx';
 import {
-  computeRoomBox3D, crewArtIndex, drawCrewFallback, drawRoomAtmosphereOverlay,
+  computeRoomBox3D, crewArtIndex, crewBodyScale, drawCrewFallback, drawRoomAtmosphereOverlay,
   drawRoomFallbackCutaway, drawStationHull, makeEarthTexture, makeNebulaTexture,
 } from './art';
+import type { RoomBox3D } from './art';
 
 /** Exact 16:9 room cutaway dimensions (zero-gap tight grid separated by dark steel girders!). */
 export const ROOM_W = 240;
@@ -60,6 +61,7 @@ interface RoomView {
   row: number;
   span: number;
   floorY: number;
+  box3d: RoomBox3D;
 }
 
 interface CrewRig {
@@ -70,27 +72,58 @@ interface CrewRig {
   torso: Phaser.GameObjects.Image;
   head: Phaser.GameObjects.Image;
   armFront: Phaser.GameObjects.Image;
+  baseScale: number;
+  shX: number;
+  shY: number;
+}
+
+type ZeroGSurface = 'floor' | 'ceiling' | 'leftWall' | 'rightWall' | 'rail';
+
+interface ZeroGAnchor {
+  surface: ZeroGSurface;
+  /** Relative horizontal fraction inside the recessed room box (0..1) */
+  fx: number;
+  /** Relative vertical fraction inside the recessed room box (0..1) */
+  fy: number;
+  /** Rest angle in degrees for rig.root (0=floor upright, 180=ceiling upside-down, ±88=walls, ±16=handrail) */
+  angle: number;
 }
 
 interface CrewView {
   body: Phaser.GameObjects.Container;
   aura: Phaser.GameObjects.Graphics;
-  shadow: Phaser.GameObjects.Ellipse;
+  clampFx: Phaser.GameObjects.Graphics;
   rig: CrewRig | null;
   fallback: Phaser.GameObjects.Graphics;
   gearFx: Phaser.GameObjects.Graphics;
   hpBar: Phaser.GameObjects.Graphics;
   name: Phaser.GameObjects.Text;
   lvlBadge: Phaser.GameObjects.Text;
-  targetX: number;
+  anchor: ZeroGAnchor;
+  anchored: boolean;
+  poseAngle: number;
+  visCx: number;
+  visCy: number;
   pauseUntil: number;
-  walkPhase: number;
+  floatPhase: number;
   facing: number;
   roomKey: string;
   artKey: string;
+  artIdx: number;
   initialized: boolean;
   path: { x: number; y: number; vertical?: boolean }[];
 }
+
+/** Exact anatomical joint pivots (in 192x240 source pixels from feet) for each full-body Nano Banana rig. */
+const RIG_PIVOTS: Record<number, { shX: number; shY: number; hipX: number; hipY: number; neckY: number }> = {
+  9:  { shX: 25, shY: 160, hipX: 13, hipY: 90,  neckY: 178 }, // Stocky Black Chief Engineer
+  10: { shX: 19, shY: 159, hipX: 11, hipY: 98,  neckY: 176 }, // Lean East Asian Pilot
+  11: { shX: 23, shY: 161, hipX: 13, hipY: 96,  neckY: 179 }, // Muscular Latino Botanist
+  12: { shX: 19, shY: 164, hipX: 11, hipY: 100, neckY: 181 }, // Tall Lanky South Asian Scientist
+  13: { shX: 28, shY: 161, hipX: 15, hipY: 93,  neckY: 180 }, // Powerhouse Middle Eastern Heavy
+  14: { shX: 20, shY: 147, hipX: 11, hipY: 88,  neckY: 163 }, // 11yo Boy Junior Mechanic
+};
+const DEFAULT_RIG_PIVOT = { shX: 20, shY: 149, hipX: 12, hipY: 87, neckY: 165 };
 
 export class StationScene extends Phaser.Scene {
   private store!: StationStore;
@@ -134,7 +167,7 @@ export class StationScene extends Phaser.Scene {
     for (const type of ROOM_ART_TYPES) {
       this.load.image(`room_${type}`, `./art/rooms/${type}.jpg`);
     }
-    for (let i = 1; i <= 12; i++) {
+    for (let i = 1; i <= 14; i++) {
       const n = String(i).padStart(2, '0');
       this.load.spritesheet(`rig_${n}`, `./art/crew/rig-${n}.png`, { frameWidth: 128, frameHeight: 128 });
     }
@@ -293,7 +326,9 @@ export class StationScene extends Phaser.Scene {
 
     return {
       box, artImgs, fallback, atmo, girder, glow, badge, badgeBg, badgeText,
-      breach, breachBar, key, col: room.col, row: room.row, span, floorY: cellY(room.row) + ROOM_H - 12,
+      breach, breachBar, key, col: room.col, row: room.row, span,
+      floorY: cellY(room.row) + ROOM_H - 18,
+      box3d: computeRoomBox3D(totalW, ROOM_H, 0, 0),
     };
   }
 
@@ -397,11 +432,11 @@ export class StationScene extends Phaser.Scene {
       const totalW = ROOM_W * span;
       const rcx = cellX(room.col) + totalW * 0.5;
       const rcy = cellY(room.row) + ROOM_H * 0.5;
-      const ox = Phaser.Math.Clamp((rcx - camX) / 460, -1.15, 1.15);
-      const oy = Phaser.Math.Clamp((rcy - camY) / 340, -1.0, 1.0);
+      const ox = Phaser.Math.Clamp((rcx - camX) / 340, -1.25, 1.25);
+      const oy = Phaser.Math.Clamp((rcy - camY) / 240, -1.15, 1.15);
       const box = computeRoomBox3D(totalW, ROOM_H, ox, oy);
-
-      v.floorY = cellY(room.row) + ROOM_H - 12 - oy * 2.5;
+      v.box3d = box;
+      v.floorY = cellY(room.row) + box.by1 - 2;
 
       const workers = crewInRoom(s, room.id).filter((c) => c.health > 0);
       const powered = !(def.power > 0 && s.resources.power <= 0);
@@ -409,27 +444,35 @@ export class StationScene extends Phaser.Scene {
         workers.length > 0 || room.type === 'command' || room.type === 'quarters' || room.type === 'storage' || room.type === 'lift'
       );
 
+      const hasLeftNeighbor = !!roomAt(s, room.col - 1, room.row);
+      const hasRightNeighbor = !!roomAt(s, room.col + span, room.row);
+
       if (v.artImgs.length > 0) {
+        const bw = box.bx1 - box.bx0;
+        const bh = box.by1 - box.by0;
+        const bayW = bw / span;
         for (let i = 0; i < v.artImgs.length; i++) {
           const img = v.artImgs[i];
           const texW = img.width;
           const texH = img.height;
-          const cropW = texW / 1.12;
-          const cropH = texH / 1.12;
+          const cropW = texW / 1.14;
+          const cropH = texH / 1.14;
           const maxShiftX = (texW - cropW) * 0.48;
           const maxShiftY = (texH - cropH) * 0.48;
-          const bayOx = Phaser.Math.Clamp(((cellX(room.col + i) + ROOM_W * 0.5) - camX) / 460, -1.15, 1.15);
+          const bayOx = Phaser.Math.Clamp(((cellX(room.col + i) + ROOM_W * 0.5) - camX) / 340, -1.25, 1.25);
           const cx = (texW - cropW) * 0.5 + (img.flipX ? -bayOx : bayOx) * maxShiftX;
           const cy = (texH - cropH) * 0.5 + oy * maxShiftY;
+          // Fit each bay cleanly inside the recessed 3D back wall aperture with extra depth parallax!
           img.setCrop(cx, cy, cropW, cropH);
-          img.setPosition(i * ROOM_W + ROOM_W / 2 - bayOx * (ROOM_W * 0.055), ROOM_H / 2 - oy * (ROOM_H * 0.055));
+          img.setDisplaySize(bayW * 1.14 + 4, bh * 1.14 + 4);
+          img.setPosition(box.bx0 + (i + 0.5) * bayW, box.by0 + bh * 0.5);
           img.setAlpha(powered ? 1 : 0.45);
         }
       } else {
         drawRoomFallbackCutaway(v.fallback, room.type, room.level, box, false, false, timeSec, powered, active);
       }
 
-      drawRoomAtmosphereOverlay(v.atmo, room.type, box, timeSec, active, powered, false, false);
+      drawRoomAtmosphereOverlay(v.atmo, room.type, box, timeSec, active, powered, hasLeftNeighbor, hasRightNeighbor, span);
 
       // Sleek pulsating colored glow border wrapping the full 1x / 2x / 3x chamber!
       v.glow.clear();
@@ -576,10 +619,6 @@ export class StationScene extends Phaser.Scene {
     return room ?? s.rooms.find((x) => x.type === 'command')!;
   }
 
-  private crewArtKey(c: CrewMember): string {
-    return `rig_${String(crewArtIndex(c)).padStart(2, '0')}`;
-  }
-
   /** Finds the best X coordinate to travel vertically between decks (prefers built Transit Lifts!). */
   private findVerticalShaftX(s: StationState, curX: number, destX: number): number {
     const lifts = s.rooms.filter((r) => r.type === 'lift');
@@ -596,108 +635,190 @@ export class StationScene extends Phaser.Scene {
     return (curX + destX) * 0.5;
   }
 
+  /** Picks a well-spaced Zero-G anchor station (floor foothold, ceiling foothold, wall brace, or EVA handrail!) inside a room. */
+  private pickZeroGAnchor(room: Room, seed: number): ZeroGAnchor {
+    const span = room.width ?? 1;
+    const bay = Math.abs(seed) % span;
+    const bayStart = bay / span;
+    const bayW = 1 / span;
+    const kind = Math.abs(Math.floor(seed / span)) % 5;
+    switch (kind) {
+      case 0: // Floor cyan foot-hold (upright)
+        return { surface: 'floor', fx: bayStart + bayW * (0.24 + (seed % 3) * 0.26), fy: 1.0, angle: 0 };
+      case 1: // Ceiling cyan foot-hold (upside-down zero-G work!)
+        return { surface: 'ceiling', fx: bayStart + bayW * (0.30 + (seed % 2) * 0.40), fy: 0.0, angle: 180 };
+      case 2: // Overhead/mid yellow EVA handrail (one hand braced, legs floating weightlessly!)
+        return { surface: 'rail', fx: bayStart + bayW * (0.32 + (seed % 3) * 0.18), fy: 0.54, angle: (seed % 2 === 0 ? 16 : -16) };
+      case 3: // Floor cyan foot-hold (right-side station)
+        return { surface: 'floor', fx: bayStart + bayW * 0.76, fy: 1.0, angle: 0 };
+      default: // Side bulkhead wall brace (sideways zero-G work!)
+        return seed % 2 === 0
+          ? { surface: 'leftWall', fx: 0.02, fy: 0.56, angle: 86 }
+          : { surface: 'rightWall', fx: 0.98, fy: 0.56, angle: -86 };
+    }
+  }
+
+  /** Converts a room-relative ZeroGAnchor into live 3D-synchronized world coordinates! */
+  private anchorWorldPos(room: Room, rv: RoomView | undefined, a: ZeroGAnchor): { x: number; y: number } {
+    const rx = cellX(room.col);
+    const ry = cellY(room.row);
+    const box = rv ? rv.box3d : computeRoomBox3D(ROOM_W * (room.width ?? 1), ROOM_H, 0, 0);
+    const bw = box.bx1 - box.bx0;
+    const bh = box.by1 - box.by0;
+    if (a.surface === 'floor') {
+      return { x: rx + box.bx0 + bw * a.fx, y: ry + box.by1 - 2 };
+    }
+    if (a.surface === 'ceiling') {
+      return { x: rx + box.bx0 + bw * a.fx, y: ry + box.by0 + 2 };
+    }
+    if (a.surface === 'leftWall') {
+      return { x: rx + box.bx0 + 3, y: ry + box.by0 + bh * a.fy };
+    }
+    if (a.surface === 'rightWall') {
+      return { x: rx + box.bx1 - 3, y: ry + box.by0 + bh * a.fy };
+    }
+    // Hand-braced near overhead yellow EVA rail (feet float softly down in mid-room)
+    return { x: rx + box.bx0 + bw * a.fx, y: ry + box.by0 + Math.min(bh - 6, 62) };
+  }
+
+  /** Spawns a tiny crisp zero-G push-off air puff at a crew member's boots! */
+  private spawnPushOffPuff(wx: number, wy: number) {
+    for (let i = 0; i < 4; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const dot = this.add.circle(wx, wy, 1.8, 0xbae6fd, 0.72).setDepth(9);
+      this.tweens.add({
+        targets: dot, x: wx + Math.cos(a) * 11, y: wy + Math.sin(a) * 11, alpha: 0, scale: 0.2,
+        duration: 280, ease: 'Quad.Out', onComplete: () => dot.destroy(),
+      });
+    }
+  }
+
   private syncCrew(s: StationState) {
     const alive = new Set<number>();
     for (const c of s.crew) {
       alive.add(c.id);
       let v = this.crew.get(c.id);
-      const artKey = this.crewArtKey(c);
+      const artIdx = crewArtIndex(c);
+      const artKey = `rig_${String(artIdx).padStart(2, '0')}`;
       if (!v || v.artKey !== artKey) {
         v?.body.destroy();
-        v = this.makeCrew(c, artKey);
+        v = this.makeCrew(c, artKey, artIdx);
         this.crew.set(c.id, v);
       } else {
         v.name.setText(`${c.name.split(' ')[0]} · Lv${c.level}`);
       }
       const room = this.roomFor(c, s);
-      const totalW = ROOM_W * (room.width ?? 1);
       const roomKey = `${room.id}`;
       const rv = this.rooms.get(room.id);
-      const floorY = rv ? rv.floorY : cellY(room.row) + ROOM_H - 12;
       if (v.roomKey !== roomKey && this.dragCrew?.id !== c.id) {
         v.roomKey = roomKey;
-        const destX = cellX(room.col) + 40 + Math.random() * Math.max(20, totalW - 80);
+        const nextAnchor = this.pickZeroGAnchor(room, c.id * 3 + room.id);
+        v.anchor = nextAnchor;
+        const dest = this.anchorWorldPos(room, rv, nextAnchor);
         if (!v.initialized) {
           v.initialized = true;
-          v.body.setPosition(destX, floorY);
-          v.targetX = destX;
+          v.body.setPosition(dest.x, dest.y);
+          v.poseAngle = nextAnchor.angle;
+          v.anchored = true;
+          v.pauseUntil = this.time.now + 2400 + (c.id * 733) % 3600;
           v.path = [];
         } else {
-          // Walk smoothly along the deck and ride Transit Lifts vertically instead of teleporting!
-          const sameDeck = Math.abs(v.body.y - floorY) < 28;
+          // Zero-G push-off! Glide horizontally through airlock hatches and float through Transfer Tubes between decks!
+          this.spawnPushOffPuff(v.body.x, v.body.y);
+          const curMidY = v.body.y;
+          const destMidY = cellY(room.row) + ROOM_H * 0.56;
+          const sameDeck = Math.abs(curMidY - destMidY) < 62;
           if (sameDeck) {
-            v.path = [{ x: destX, y: floorY }];
+            v.path = [{ x: dest.x, y: destMidY }, { x: dest.x, y: dest.y }];
           } else {
-            const shaftX = this.findVerticalShaftX(s, v.body.x, destX);
+            const shaftX = this.findVerticalShaftX(s, v.body.x, dest.x);
             v.path = [
-              { x: shaftX, y: v.body.y },
-              { x: shaftX, y: floorY, vertical: true },
-              { x: destX, y: floorY },
+              { x: shaftX, y: curMidY },
+              { x: shaftX, y: destMidY, vertical: true },
+              { x: dest.x, y: destMidY },
+              { x: dest.x, y: dest.y },
             ];
           }
-          v.targetX = destX;
+          v.anchored = false;
           v.pauseUntil = 0;
         }
       }
       v.body.setVisible(!c.away);
       const ko = c.health <= 0;
-      v.body.setAngle(ko ? 90 : 0).setAlpha(ko ? 0.55 : 1);
+      v.body.setAlpha(ko ? 0.6 : 1);
       v.lvlBadge.setVisible(c.pendingLevelUps > 0 && !ko);
       const maxHp = crewMaxHp(c);
       v.hpBar.clear();
       if (c.health < maxHp && !ko) {
         const pct = Math.max(0, c.health / maxHp);
-        v.hpBar.fillStyle(0x000000, 0.75).fillRect(-13, -72, 26, 4);
-        v.hpBar.fillStyle(pct < 0.4 ? 0xff4d4d : 0x4ade80, 1).fillRect(-13, -72, 26 * pct, 4);
+        v.hpBar.fillStyle(0x000000, 0.75).fillRect(v.visCx - 13, v.visCy - 38, 26, 4);
+        v.hpBar.fillStyle(pct < 0.4 ? 0xff4d4d : 0x4ade80, 1).fillRect(v.visCx - 13, v.visCy - 38, 26 * pct, 4);
       }
     }
     for (const [id, v] of this.crew) if (!alive.has(id)) { v.body.destroy(); this.crew.delete(id); }
   }
 
-  private makeCrew(c: CrewMember, artKey: string): CrewView {
+  private makeCrew(c: CrewMember, artKey: string, artIdx: number): CrewView {
     const aura = this.add.graphics();
-    const shadow = this.add.ellipse(0, 1, 24, 7, 0x000000, 0.45);
+    const clampFx = this.add.graphics();
     const fallback = this.add.graphics();
+    const bodyScale = crewBodyScale(artIdx);
+    const baseScale = 0.255 * bodyScale;
     let rig: CrewRig | null = null;
     if (this.hasValidTexture(artKey)) {
-      // 6-part articulated Nano Banana skeleton (frame 0=head, 1=torso, 2=armBack, 3=armFront, 4=legBack, 5=legFront)
-      const armBack  = this.add.image(20, -149, artKey, 2).setOrigin(0.5, 0.25);
-      const legBack  = this.add.image(12, -87,  artKey, 4).setOrigin(0.5, 0.1875);
-      const legFront = this.add.image(-12, -87, artKey, 5).setOrigin(0.5, 0.1875);
-      const torso    = this.add.image(0, -87,   artKey, 1).setOrigin(0.5, 0.75);
-      const head     = this.add.image(-1, -165, artKey, 0).setOrigin(0.5, 0.75);
-      const armFront = this.add.image(-20, -149, artKey, 3).setOrigin(0.5, 0.25);
-      const root = this.add.container(0, 0, [armBack, legBack, legFront, torso, head, armFront]).setScale(0.275);
-      rig = { root, armBack, legBack, legFront, torso, head, armFront };
+      const p = RIG_PIVOTS[artIdx] ?? DEFAULT_RIG_PIVOT;
+      // 6-part articulated Nano Banana skeleton with exact per-character anatomical joint pivots!
+      const armBack  = this.add.image(p.shX,  -p.shY,   artKey, 2).setOrigin(0.5, 0.25);
+      const legBack  = this.add.image(p.hipX, -p.hipY,  artKey, 4).setOrigin(0.5, 0.1875);
+      const legFront = this.add.image(-p.hipX,-p.hipY,  artKey, 5).setOrigin(0.5, 0.1875);
+      const torso    = this.add.image(0,      -p.hipY,  artKey, 1).setOrigin(0.5, 0.75);
+      const head     = this.add.image(0,      -p.neckY, artKey, 0).setOrigin(0.5, 0.75);
+      const armFront = this.add.image(-p.shX, -p.shY,   artKey, 3).setOrigin(0.5, 0.25);
+      const root = this.add.container(0, 0, [armBack, legBack, legFront, torso, head, armFront]).setScale(baseScale);
+      rig = { root, armBack, legBack, legFront, torso, head, armFront, baseScale, shX: p.shX, shY: p.shY };
     } else {
       drawCrewFallback(fallback, c, 0, false);
     }
     const gearFx = this.add.graphics();
     const hpBar = this.add.graphics();
-    const name = this.add.text(0, -76, `${c.name.split(' ')[0]} · Lv${c.level}`, {
+    const name = this.add.text(0, -68, `${c.name.split(' ')[0]} · Lv${c.level}`, {
       fontFamily: 'system-ui, sans-serif', fontSize: '10px', fontStyle: 'bold', color: '#f8fafc', stroke: '#05070f', strokeThickness: 3,
     }).setOrigin(0.5);
-    const lvlBadge = this.add.text(0, -86, '▲ LVL UP!', {
+    const lvlBadge = this.add.text(0, -78, '▲ LVL UP!', {
       fontFamily: 'Chakra Petch, system-ui, sans-serif', fontSize: '11px', fontStyle: 'bold', color: '#ffe066',
       stroke: '#05070f', strokeThickness: 4,
     }).setOrigin(0.5).setVisible(c.pendingLevelUps > 0);
     const children: Phaser.GameObjects.GameObject[] = rig
-      ? [aura, shadow, rig.root, gearFx, hpBar, name, lvlBadge]
-      : [aura, shadow, fallback, gearFx, hpBar, name, lvlBadge];
+      ? [aura, clampFx, rig.root, gearFx, hpBar, name, lvlBadge]
+      : [aura, clampFx, fallback, gearFx, hpBar, name, lvlBadge];
     const body = this.add.container(0, 0, children).setDepth(10);
     return {
-      body, aura, shadow, rig, fallback, gearFx, hpBar, name, lvlBadge,
-      targetX: 0, pauseUntil: 0, walkPhase: 0, facing: 1, roomKey: '', artKey,
+      body, aura, clampFx, rig, fallback, gearFx, hpBar, name, lvlBadge,
+      anchor: { surface: 'floor', fx: 0.5, fy: 1, angle: 0 },
+      anchored: true, poseAngle: 0, visCx: 0, visCy: -28,
+      pauseUntil: 0, floatPhase: c.id * 1.3, facing: 1, roomKey: '', artKey, artIdx,
       initialized: false, path: [],
     };
   }
 
-  /** Animates articulated arms, legs, torso, and head for walking, working, fighting, and level-up celebrations! */
+  /** Shortest angular interpolation in degrees (handles 180°/-180° ceiling flips cleanly!). */
+  private lerpAngleDeg(from: number, to: number, t: number): number {
+    let diff = ((to - from + 540) % 360) - 180;
+    return from + diff * t;
+  }
+
+  /**
+   * Authentic Zero-G Space Station crew animation:
+   * - Braced in cyan ISS foot-holds (floor upright, ceiling upside-down, or sideways on walls!)
+   * - One-hand braced on yellow EVA handrails with weightlessly drifting legs
+   * - Streamlined Superman push-off & zero-G float gliding across rooms and through Zero-G Transfer Tubes!
+   */
   private animateCrew(time: number, dt: number) {
     const s = this.store.state;
     const timeSec = time / 1000;
     const showNames = this.cameras.main.zoom >= 0.92 * this.dpr;
-    const lerp = Math.min(1, (dt / 1000) * 14);
+    const lerp = Math.min(1, (dt / 1000) * 11);
+    const rotLerp = Math.min(1, (dt / 1000) * 8);
 
     for (const c of s.crew) {
       const v = this.crew.get(c.id);
@@ -706,114 +827,194 @@ export class StationScene extends Phaser.Scene {
       const rv = this.rooms.get(room.id);
       const inBreach = !!room.breach;
       const fighting = s.boarders?.roomId === room.id;
+      const anchorPos = this.anchorWorldPos(room, rv, v.anchor);
+      const bScale = crewBodyScale(v.artIdx);
 
-      if (this.dragCrew?.id !== c.id && rv && v.path.length === 0) {
-        v.body.y = rv.floorY;
-      }
-
+      v.floatPhase += (dt / 1000) * 2.4;
       v.name.setAlpha(showNames ? 0.95 : 0);
 
-      // Pulsating golden aura when ready to level up!
-      v.aura.clear();
-      if (c.pendingLevelUps > 0 && c.health > 0) {
-        const pulse = 0.5 + 0.5 * Math.sin(timeSec * 5.8 + c.id);
-        v.aura.fillStyle(0xffe066, 0.16 + 0.20 * pulse).fillEllipse(0, -32, 36 + pulse * 8, 66 + pulse * 8);
-        v.aura.lineStyle(2.2, 0xffe066, 0.72 + 0.28 * pulse).strokeEllipse(0, -32, 32 + pulse * 6, 62 + pulse * 6);
-        v.lvlBadge.setY(-84 - pulse * 5);
-      }
+      let gliding = false;
+      let verticalTube = false;
+      let targetPoseAngle = v.anchor.angle;
 
-      let walking = false;
-      let ridingLift = false;
-      const totalW = ROOM_W * (room.width ?? 1);
-      if (c.health > 0 && this.dragCrew?.id !== c.id) {
+      if (c.health <= 0) {
+        // Knocked out in zero-G: gently tumbles weightlessly in mid-room
+        v.anchored = false;
+        targetPoseAngle = (v.poseAngle + (dt / 1000) * 18) % 360;
+      } else if (this.dragCrew?.id !== c.id) {
         if (v.path.length > 0) {
+          // Long-range zero-G glide between rooms or through a vertical Transfer Tube!
+          v.anchored = false;
           const wp = v.path[0];
           const dx = wp.x - v.body.x;
           const dy = wp.y - v.body.y;
           const dist = Math.hypot(dx, dy);
-          const stepSpeed = (wp.vertical ? 115 : 88) * (dt / 1000);
-          if (dist <= stepSpeed + 1.5) {
+          const speed = (wp.vertical ? 112 : 84) * (dt / 1000);
+          if (dist <= speed + 2) {
             v.body.setPosition(wp.x, wp.y);
             v.path.shift();
+            if (v.path.length === 0) {
+              v.anchored = true;
+              v.pauseUntil = time + 3200 + Math.random() * 4200;
+            }
           } else {
-            v.body.x += (dx / dist) * stepSpeed;
-            v.body.y += (dy / dist) * stepSpeed;
+            v.body.x += (dx / dist) * speed;
+            v.body.y += (dy / dist) * speed;
             if (wp.vertical) {
-              ridingLift = true;
+              verticalTube = true;
+              targetPoseAngle = dy > 0 ? 168 : 12; // Head-first down or upright up the transfer tube!
             } else {
-              walking = true;
-              v.facing = Math.sign(dx) || 1;
-              v.walkPhase += (dt / 1000) * 12.5;
+              gliding = true;
+              v.facing = Math.sign(dx) || v.facing;
+              // Streamlined horizontal Superman float along travel vector!
+              targetPoseAngle = v.facing > 0 ? 74 : -74;
             }
           }
-        } else if (time >= v.pauseUntil) {
-          const dx = v.targetX - v.body.x;
-          if (Math.abs(dx) < 2) {
-            v.targetX = cellX(room.col) + 40 + Math.random() * Math.max(20, totalW - 80);
-            v.pauseUntil = time + 1200 + Math.random() * 2800;
+        } else if (!v.anchored) {
+          // Short-range zero-G push-off & float to a new foot-hold or handrail inside the room!
+          const dx = anchorPos.x - v.body.x;
+          const dy = anchorPos.y - v.body.y;
+          const dist = Math.hypot(dx, dy);
+          const speed = 44 * (dt / 1000);
+          if (dist <= speed + 2) {
+            v.body.setPosition(anchorPos.x, anchorPos.y);
+            v.anchored = true;
+            v.pauseUntil = time + 3500 + Math.random() * 5200;
           } else {
-            walking = true;
-            const speed = (c.roomId === null ? 18 : 26) * (dt / 1000);
-            v.body.x += Math.sign(dx) * Math.min(Math.abs(dx), speed);
-            v.facing = Math.sign(dx) || 1;
-            v.walkPhase += (dt / 1000) * 9.2;
+            gliding = true;
+            const nextX = v.body.x + (dx / dist) * speed;
+            const nextY = v.body.y + (dy / dist) * speed;
+            // Keep gliding crew comfortably inside the recessed 3D chamber bounds until snapping onto their hold!
+            const minX = cellX(room.col) + (rv ? rv.box3d.bx0 : 20) + 10;
+            const maxX = cellX(room.col) + (rv ? rv.box3d.bx1 : ROOM_W * (room.width ?? 1) - 20) - 10;
+            const minY = cellY(room.row) + (rv ? rv.box3d.by0 : 18) + 6;
+            const maxY = cellY(room.row) + (rv ? rv.box3d.by1 : ROOM_H - 18) - 4;
+            v.body.x = dist > 18 ? Phaser.Math.Clamp(nextX, minX, maxX) : nextX;
+            v.body.y = dist > 18 ? Phaser.Math.Clamp(nextY, minY, maxY) : nextY;
+            if (Math.abs(dx) > 4) v.facing = Math.sign(dx);
+            // Smooth zero-G dive angle toward the next hold!
+            const rawDeg = Phaser.Math.RadToDeg(Math.atan2(dx, -dy));
+            targetPoseAngle = rawDeg;
+          }
+        } else {
+          // Locked cleanly onto the live 3D-projected foot-hold / handrail!
+          const sway = v.anchor.surface === 'rail' ? Math.sin(v.floatPhase * 0.9) * 2.5 : 0;
+          v.body.setPosition(anchorPos.x + sway, anchorPos.y + (v.anchor.surface === 'rail' ? Math.cos(v.floatPhase * 0.8) * 2.5 : 0));
+          targetPoseAngle = v.anchor.angle + Math.sin(v.floatPhase * 0.7) * (v.anchor.surface === 'rail' ? 6 : 1.5);
+          if (time >= v.pauseUntil && !fighting) {
+            // Push off and float to a different zero-G hold (floor <-> ceiling <-> rail <-> wall)!
+            this.spawnPushOffPuff(v.body.x, v.body.y);
+            const nextSeed = Math.floor(Math.random() * 100) + c.id;
+            v.anchor = this.pickZeroGAnchor(room, nextSeed);
+            v.anchored = false;
           }
         }
       }
 
-      // Glowing glass Transit Lift cab around crew member while riding between decks!
-      if (ridingLift) {
-        v.aura.fillStyle(0x38bdf8, 0.22).fillRoundedRect(-22, -74, 44, 78, 6);
-        v.aura.lineStyle(2, 0x7fdbff, 0.92).strokeRoundedRect(-22, -74, 44, 78, 6);
-        v.aura.fillStyle(0xffe066, 0.9).fillRect(-12, -71, 24, 3);
+      v.poseAngle = this.lerpAngleDeg(v.poseAngle, targetPoseAngle, rotLerp);
+      const poseRad = Phaser.Math.DegToRad(v.poseAngle);
+      // Visual center of mass & head position in container space (works for upright, upside-down, wall, and floating poses!)
+      const centerDist = 27 * bScale;
+      const headDist = 47 * bScale;
+      v.visCx = Math.sin(poseRad) * centerDist;
+      v.visCy = -Math.cos(poseRad) * centerDist;
+      const headX = Math.sin(poseRad) * headDist;
+      const headY = -Math.cos(poseRad) * headDist;
+
+      // Always keep nameplate & level-up badge upright and unobstructed!
+      const labelAbove = v.anchor.surface !== 'ceiling';
+      v.name.setPosition(v.visCx, v.visCy + (labelAbove ? -34 * bScale : 34 * bScale));
+      v.lvlBadge.setPosition(v.visCx, v.visCy + (labelAbove ? -44 * bScale : 44 * bScale));
+
+      // Glowing aura (level-up celebration OR Zero-G vertical transfer tube rings!)
+      v.aura.clear();
+      if (c.pendingLevelUps > 0 && c.health > 0) {
+        const pulse = 0.5 + 0.5 * Math.sin(timeSec * 5.8 + c.id);
+        v.aura.fillStyle(0xffe066, 0.16 + 0.20 * pulse).fillCircle(v.visCx, v.visCy, 26 + pulse * 5);
+        v.aura.lineStyle(2.2, 0xffe066, 0.72 + 0.28 * pulse).strokeCircle(v.visCx, v.visCy, 23 + pulse * 4);
+      }
+      if (verticalTube) {
+        // Sleek glowing cyan magnetic zero-G transfer guide rings around floating crew!
+        const pulse = 0.5 + 0.5 * Math.sin(timeSec * 9);
+        v.aura.lineStyle(2.2, 0x38bdf8, 0.7 + 0.3 * pulse).strokeEllipse(v.visCx, v.visCy - 14, 34, 10);
+        v.aura.lineStyle(2.2, 0x7fdbff, 0.6 + 0.3 * pulse).strokeEllipse(v.visCx, v.visCy + 14, 34, 10);
       }
 
-      // Compute smooth target joint angles (degrees) for every limb!
-      let legF = 0, legB = 0, armF = 0, armB = 0, torsoA = 0, headA = 0, bob = 0;
+      // Zero-G Foot-Hold Lock Clamp / EVA Handrail Grip indicator (NO fake gravity shadow!)
+      v.clampFx.clear();
+      if (v.anchored && c.health > 0 && this.dragCrew?.id !== c.id) {
+        if (v.anchor.surface === 'rail') {
+          // Glowing yellow hand-grip marker near overhead handrail
+          v.clampFx.fillStyle(0xfacc15, 0.85).fillCircle(headX + v.facing * 8, headY - 8, 3.2);
+          v.clampFx.lineStyle(1.4, 0xffffff, 0.75).strokeCircle(headX + v.facing * 8, headY - 8, 5.2);
+        } else {
+          // Glowing cyan ISS magnetic foot-restraint lock clamp gripping their boots!
+          const perpX = Math.cos(poseRad) * 9;
+          const perpY = Math.sin(poseRad) * 9;
+          v.clampFx.lineStyle(3.2, 0x38bdf8, 0.95).lineBetween(-perpX, -perpY, perpX, perpY);
+          v.clampFx.fillStyle(0x7fdbff, 0.95).fillCircle(-perpX, -perpY, 2.2).fillCircle(perpX, perpY, 2.2);
+        }
+      }
+
+      // Compute articulated zero-G joint angles (degrees) for arms, legs, torso, and head!
+      let legF = 0, legB = 0, armF = 0, armB = 0, torsoA = 0, headA = 0;
+      const drift = Math.sin(v.floatPhase);
       if (c.health <= 0) {
-        // Knocked out
-        armF = -20; armB = 20;
-      } else if (walking) {
-        const sw = Math.sin(v.walkPhase);
-        legF = sw * 30;
-        legB = -sw * 30;
-        armF = -sw * 28;
-        armB = sw * 26;
-        torsoA = 3.5 + Math.sin(v.walkPhase * 2) * 1.5;
-        headA = -2.5 + Math.sin(v.walkPhase * 2) * 2.2;
-        bob = Math.abs(Math.sin(v.walkPhase)) * 2.8;
+        armF = -35 + drift * 10; armB = 35 - drift * 10;
+        legF = 14 + drift * 8; legB = -14 - drift * 8;
+      } else if (verticalTube) {
+        // Reaching hand-over-hand along the vertical Zero-G transfer rail
+        const reach = Math.sin(timeSec * 8 + c.id);
+        armF = -145 + reach * 22;
+        armB = -145 - reach * 22;
+        legF = 10 + reach * 8;
+        legB = -10 - reach * 8;
+        headA = -10;
+      } else if (gliding) {
+        // Streamlined zero-G Superman glide: arms reaching forward to catch the next handrail, legs trailing & kicking softly!
+        const kick = Math.sin(timeSec * 5.2 + c.id);
+        armF = -138 + kick * 10;
+        armB = -112 - kick * 10;
+        legF = 14 + kick * 14;
+        legB = -8 - kick * 12;
+        torsoA = 6;
+        headA = -18;
       } else if (fighting) {
-        legF = 12; legB = -14;
-        armF = -70 + Math.sin(timeSec * 14 + c.id) * 6;
-        armB = -42;
-        torsoA = 5; headA = -4;
+        // Braced in footholds firing weapon!
+        legF = 10; legB = -12;
+        armF = -72 + Math.sin(timeSec * 14 + c.id) * 6;
+        armB = -44;
+        torsoA = 4; headA = -4;
       } else if (c.pendingLevelUps > 0) {
-        // Happy celebratory arms-up wave!
         const wave = Math.sin(timeSec * 7 + c.id) * 14;
-        armF = -132 + wave;
-        armB = -132 - wave;
+        armF = -134 + wave;
+        armB = -134 - wave;
         headA = Math.sin(timeSec * 3.5 + c.id) * 5;
-        bob = Math.abs(Math.sin(timeSec * 4.5 + c.id)) * 2.5;
-      } else if (c.roomId !== null) {
-        // Actively working at station (repairing, tending, typing)
-        const work = Math.sin(timeSec * 4.2 + c.id * 1.7);
-        armF = -26 + work * 16;
-        armB = -14 + Math.cos(timeSec * 3.4 + c.id) * 10;
-        headA = Math.sin(timeSec * 1.5 + c.id) * 4.5;
-        bob = Math.sin(timeSec * 2.4 + c.id) * 0.6;
+      } else if (v.anchor.surface === 'rail') {
+        // One arm braced overhead on the yellow EVA handrail, free arm working, legs floating weightlessly!
+        const work = Math.sin(timeSec * 3.6 + c.id * 1.7);
+        armB = -152 + drift * 4;
+        armF = -32 + work * 18;
+        legF = 18 + drift * 10;
+        legB = -6 + Math.cos(v.floatPhase * 0.9) * 9;
+        torsoA = drift * 5;
+        headA = Math.sin(timeSec * 1.6 + c.id) * 6;
       } else {
-        // Relaxed idle breathing
-        const breathe = Math.sin(timeSec * 2.1 + c.id);
-        armF = breathe * 3.5;
-        armB = -breathe * 3.5;
-        headA = Math.sin(timeSec * 1.1 + c.id) * 3.5;
-        bob = breathe * 0.5;
+        // Feet locked into floor/ceiling/wall cyan foot-hold! Upper body gently sways in zero-G while working!
+        const work = Math.sin(timeSec * 3.8 + c.id * 1.7);
+        armF = -30 + work * 18;
+        armB = -18 + Math.cos(timeSec * 3.1 + c.id) * 12;
+        legF = 5 + drift * 2;
+        legB = -5 - drift * 2;
+        torsoA = drift * 4.5;
+        headA = Math.sin(timeSec * 1.5 + c.id) * 5.5;
       }
 
       if (v.rig) {
         const r = v.rig;
-        r.root.setScale(v.facing * 0.275, 0.275);
-        r.root.setY(-bob);
+        r.root.setScale(v.facing * r.baseScale, r.baseScale);
+        r.root.setAngle(v.poseAngle);
+        r.root.setY(0);
         r.legFront.angle = Phaser.Math.Linear(r.legFront.angle, legF, lerp);
         r.legBack.angle  = Phaser.Math.Linear(r.legBack.angle,  legB, lerp);
         r.armFront.angle = Phaser.Math.Linear(r.armFront.angle, armF, lerp);
@@ -821,35 +1022,32 @@ export class StationScene extends Phaser.Scene {
         r.torso.angle    = Phaser.Math.Linear(r.torso.angle,    torsoA, lerp);
         r.head.angle     = Phaser.Math.Linear(r.head.angle,     headA, lerp);
       } else {
-        v.fallback.setScale(v.facing, 1);
-        drawCrewFallback(v.fallback, c, walking ? v.walkPhase : 0, inBreach);
+        v.fallback.setScale(v.facing, 1).setAngle(v.poseAngle);
+        drawCrewFallback(v.fallback, c, gliding ? v.floatPhase * 3 : 0, inBreach);
       }
 
-      // Dynamic overlays: glass space helmet during hull breaches + held weapon/tool aligned to front arm!
+      // Dynamic overlays: glass space helmet during hull breaches (tracks rotated zero-G head!) + held gear
       v.gearFx.clear();
       if (inBreach && v.rig) {
-        const hy = -51 - bob;
-        v.gearFx.fillStyle(0x7fdbff, 0.22).fillCircle(0, hy, 14);
-        v.gearFx.lineStyle(1.8, 0xe2e8f0, 0.85).strokeCircle(0, hy, 14);
-        v.gearFx.fillStyle(0xffffff, 0.5).fillEllipse(-4, hy - 6, 5.5, 2.5);
+        v.gearFx.fillStyle(0x7fdbff, 0.24).fillCircle(headX, headY, 13 * bScale);
+        v.gearFx.lineStyle(1.8, 0xe2e8f0, 0.88).strokeCircle(headX, headY, 13 * bScale);
+        v.gearFx.fillStyle(0xffffff, 0.5).fillEllipse(headX - 3.5, headY - 5, 5, 2.2);
       }
       const held = (fighting && c.gear.weapon) ? GEAR_CATALOG[c.gear.weapon.kind]
         : (c.gear.weapon ? GEAR_CATALOG[c.gear.weapon.kind] : (c.gear.tool ? GEAR_CATALOG[c.gear.tool.kind] : null));
-      if (held && v.rig) {
-        // Compute approximate hand position following the front arm's swing angle!
-        const rad = Phaser.Math.DegToRad(v.rig.armFront.angle);
-        const shX = v.facing * (-5.5);
-        const shY = -41 - bob;
-        const armLen = 16;
-        const gx = shX - Math.sin(rad) * armLen * v.facing;
-        const gy = shY + Math.cos(rad) * armLen;
+      if (held && v.rig && !gliding && !verticalTube) {
+        const armLocalRad = Phaser.Math.DegToRad(v.rig.armFront.angle);
+        const lx = v.facing * (-v.rig.shX * v.rig.baseScale - Math.sin(armLocalRad) * 14 * bScale);
+        const ly = -v.rig.shY * v.rig.baseScale + Math.cos(armLocalRad) * 14 * bScale;
+        const gx = lx * Math.cos(poseRad) - ly * Math.sin(poseRad);
+        const gy = lx * Math.sin(poseRad) + ly * Math.cos(poseRad);
         if (held.slot === 'weapon') {
-          v.gearFx.fillStyle(0x1e293b, 1).fillRoundedRect(v.facing > 0 ? gx - 2 : gx - 10, gy - 2.5, 12, 5, 2);
-          v.gearFx.fillStyle(held.color, 1).fillCircle(gx + v.facing * 9, gy, 2.8);
-          v.gearFx.fillStyle(held.color, 0.3).fillCircle(gx + v.facing * 9, gy, 6);
+          v.gearFx.fillStyle(0x1e293b, 1).fillCircle(gx, gy, 4);
+          v.gearFx.fillStyle(held.color, 1).fillCircle(gx + v.facing * 5 * Math.cos(poseRad), gy + v.facing * 5 * Math.sin(poseRad), 2.8);
+          v.gearFx.fillStyle(held.color, 0.3).fillCircle(gx + v.facing * 5 * Math.cos(poseRad), gy + v.facing * 5 * Math.sin(poseRad), 6);
         } else {
-          v.gearFx.lineStyle(2.5, 0x94a3b8, 1).lineBetween(gx, gy + 2, gx + v.facing * 7, gy - 6);
-          v.gearFx.fillStyle(held.color, 1).fillCircle(gx + v.facing * 7, gy - 6, 2.8);
+          v.gearFx.fillStyle(held.color, 1).fillCircle(gx, gy, 3.0);
+          v.gearFx.lineStyle(1.8, 0xe2e8f0, 0.9).strokeCircle(gx, gy, 4.4);
         }
       }
     }
@@ -905,7 +1103,7 @@ export class StationScene extends Phaser.Scene {
     let bestD = 32;
     for (const [id, view] of this.crew) {
       if (!view.body.visible) continue;
-      const d = Math.hypot(view.body.x - wx, view.body.y - 32 - wy);
+      const d = Math.hypot(view.body.x + view.visCx - wx, view.body.y + view.visCy - wy);
       if (d < bestD) { bestD = d; best = { id, view }; }
     }
     return best;

@@ -24,6 +24,9 @@ This is the **first playable prototype**. All art is simple shapes for now.
 - **Boarders**: every so often pirates (later, aliens too) break in. The room they're in stops working, and
   if nobody fights them they steal scrap and food and move to the next room. Put crew in that room to fight;
   engineers and pilots hit hardest. Guards in a **Security Post** join every fight. Beat them for loot.
+- **Danger**: a breach or a raid spreads if nobody deals with it. Crew resting in the Command Deck fix breaches in rooms where nobody works.
+- **Injuries and death**: at zero health someone is in critical condition. A crewmate has three minutes to start treating them (tap the red strip), or they die for good. The timer only runs while someone is playing, and the last two crew always survive.
+- **Mission decisions**: the ship radios for orders during a flight. With no answer in two minutes, the crew pick the careful option.
 - **Goals**: the purple bar under the resources is your next goal. Finish it for a reward; there are 18 so far (`src/sim/goals.ts`).
 - **Ship**: pick 1 to 3 crew and a destination (Debris Field, Ice Asteroid, Pirate Hideout, Derelict Freighter).
   More crew carry more cargo but burn more fuel. Each trip shows its danger: trouble hurts the crew and loses half
@@ -68,6 +71,8 @@ Off until a free Firebase project is set up. Steps: [docs/FIREBASE-SETUP.md](doc
 ```
 src/
   sim/              THE RULES. No graphics, no internet.
+    missionEvents.ts  The decisions crews face on missions. A plain list that is safe to add to; the notes at the top explain how.
+    missions.ts       Works out the odds and results of those decisions.
     content.ts        All the numbers: room costs, production rates, hazards, missions, names.  <- tweak the game here
     types.ts          The shape of a saved station.
     state.ts          New station, loading old saves, small helpers.

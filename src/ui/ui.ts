@@ -8,7 +8,7 @@
  * ship, log, menu, pods, and room (tap any room).
  */
 import {
-  BUILD_ORDER, DATA_PER_FACT, GEAR_CATALOG, GEAR_ORDER, GOALS, HARVEST_COLLECT_BONUS,
+  BREACH_SPREAD, BUILD_ORDER, DATA_PER_FACT, availableMedics, breachCrew, choiceOdds, isFit, medicFor, missionEventById, treatSeconds, GEAR_CATALOG, GEAR_ORDER, GOALS, HARVEST_COLLECT_BONUS,
   MAX_LEVEL, MAX_MISSION_CREW, MISSIONS, NEIGHBOR_BONUS, PART_INFO, PART_ORDER, PATCH_COST,
   QUIZ_COOLDOWN_SECONDS, QUIZ_REWARD_SCRAP, RARITY_INFO, RESOURCE_INFO, ROOM_TYPES,
   SKILL_INFO, beds, caps, cargoMultiplier, crewById, crewDefense, crewFightDamage,
@@ -31,7 +31,7 @@ type Panel =
   | { kind: 'crewDetail'; crewId: number }
   | { kind: 'ship' }
   | { kind: 'menu' }
-  | { kind: 'log'; tab: 'events' | 'facts' | 'quiz' }
+  | { kind: 'log'; tab: 'events' | 'memorial' | 'facts' | 'quiz' }
   | { kind: 'room'; roomId: number }
   | { kind: 'pods' };
 
@@ -39,10 +39,15 @@ type Panel =
 const esc = (v: unknown) =>
   String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const fmt = (n: number) => (n >= 10 ? Math.floor(n).toString() : (Math.floor(n * 10) / 10).toString());
+/** Seconds as 2:05. */
+const clock = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
 const hex = (n: number) => `#${n.toString(16).padStart(6, '0')}`;
 /** Trivia pop-ups are switched off for now (Ryan: not helpful yet). Facts still collect in Log > Space facts. */
 const SHOW_FACT_POPUPS = false;
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+/** Log entries shown in red. */
+const SERIOUS = ['critical', 'death', 'shortage', 'breach-warning', 'mission-bad', 'boarding-left'];
 
 export class GameUI {
   private panel: Panel | null = null;
@@ -53,6 +58,7 @@ export class GameUI {
   /** Crew picked in the Ship panel. */
   private shipCrew: number[] = [];
   private menuMsg = '';
+  private crisisHtml = '';
   private lastFactAt = 0;
   private lastUpdateCheck = 0;
   /** "Report a problem" (Menu). */
@@ -253,8 +259,43 @@ export class GameUI {
     const podBtn = $('pod-alert');
     podBtn.hidden = s.pods.length === 0;
     podBtn.textContent = s.pods.length === 1 ? '🛟 Escape pod outside! Tap to see who' : `🛟 ${s.pods.length} escape pods outside! Tap to see`;
-    const crewAlert = s.crew.some((cm) => cm.health < 50 || cm.pendingLevelUps > 0);
+    this.renderCrisis(s);
+    const crewAlert = s.crew.some((cm) => cm.critical !== null || cm.health < 50 || cm.pendingLevelUps > 0);
+    document.querySelector('#dock [data-panel=ship]')?.classList.toggle('alert', !!s.mission?.event);
     document.querySelector('#dock [data-panel=crew]')?.classList.toggle('alert', crewAlert);
+  }
+
+  /** Red strips under the goal for things that can't wait: someone dying, or the ship asking for orders. */
+  private renderCrisis(s: StationState) {
+    const rows: string[] = [];
+    for (const c of s.crew) {
+      if (c.critical === null) continue;
+      const medic = medicFor(s, c.id);
+      rows.push(medic
+        ? `<button class="crisis calm" data-act="open-crew" data-crew="${c.id}">${esc(medic.name)} is treating ${esc(c.name)}: ${c.treatLeft}s</button>`
+        : `<button class="crisis" data-act="open-crew" data-crew="${c.id}"><b>${esc(c.name)} is dying.</b> ${clock(c.critical)} left. Tap to treat.</button>`);
+    }
+    if (rows.length > 2) rows.splice(2, rows.length - 2, `<button class="crisis" data-act="open-roster">${s.crew.filter((c) => c.critical !== null).length - 2} more in critical condition</button>`);
+    if (s.mission?.event) rows.push(`<button class="crisis calm" data-act="open-ship"><b>The ship needs an answer.</b> ${clock(s.mission.event.wait)} left.</button>`);
+    const html = rows.join('');
+    if (html !== this.crisisHtml) { this.crisisHtml = html; $('crisis').innerHTML = html; }
+    $('toasts').style.top = `${$('hud').getBoundingClientRect().bottom + 6}px`; // pop-ups never cover the strips
+  }
+
+  /** Condition of someone who is hurt, with the button to treat them. */
+  private conditionHtml(s: StationState, c: CrewMember): string {
+    if (c.critical !== null) {
+      const medic = medicFor(s, c.id);
+      if (medic) return `<div class="box warn"><b>Critical condition</b><div>${esc(medic.name)} is treating them. ${c.treatLeft} seconds to go.</div></div>`;
+      const medics = availableMedics(s, c.id).slice(0, 3);
+      return `<div class="box warn"><b>Critical condition: ${clock(c.critical)} left</b>
+        <div class="muted">A crewmate has to stop work to treat them. Science makes it quicker.</div>
+        ${medics.map((m) => `<button class="btn primary treat" data-act="treat" data-crew="${c.id}" data-medic="${m.id}">Send ${esc(m.name)} (SCI ${effectiveSkill(m, 'sci')}, ${treatSeconds(effectiveSkill(m, 'sci'))}s)</button>`).join('')
+          || '<div>Nobody is free to help. Someone has to finish what they are doing, or come home.</div>'}</div>`;
+    }
+    if (c.treating !== null) return `<div class="box">Treating ${esc(crewById(s, c.treating)?.name ?? 'someone')}.</div>`;
+    if (c.injury > 0) return `<div class="box">Injured. Works at half speed and can't fly for ${clock(c.roomId === null ? Math.ceil(c.injury / 2) : c.injury)}. ${c.roomId === null ? 'Resting, so healing twice as fast.' : 'Rest them to heal twice as fast.'}</div>`;
+    return '';
   }
 
   // ------------------------------------------------------------------ build
@@ -323,8 +364,8 @@ export class GameUI {
           })).join('');
         return `<div class="row">${this.crewAvatarHtml(c, true)}<div class="grow">${this.crewLine(c)}
           <div style="display:flex;gap:6px;margin-top:6px;align-items:center">
-            ${c.away ? '<div class="muted" style="flex:1">🚀 Away on the ship</div>' : `<select style="flex:1" data-act="assign-select" data-crew="${c.id}">${opts}</select>`}
-            ${c.pendingLevelUps > 0 ? `<button class="btn small glow-gold" data-act="levelup" data-crew="${c.id}">▲ Lv Up!</button>` : ''}
+            ${c.away ? '<div class="muted" style="flex:1">🚀 Away on the ship</div>' : c.critical !== null || c.treating !== null ? '<div class="muted" style="flex:1">Can&#39;t be moved right now.</div>' : `<select style="flex:1" data-act="assign-select" data-crew="${c.id}">${opts}</select>`}
+            ${c.pendingLevelUps > 0 && c.critical === null ? `<button class="btn small glow-gold" data-act="levelup" data-crew="${c.id}">▲ Lv Up!</button>` : ''}
             <button class="btn small" data-act="open-crew" data-crew="${c.id}">🎒 Gear</button>
           </div></div></div>`;
       }).join('');
@@ -345,7 +386,7 @@ export class GameUI {
       .map((x) => GEAR_CATALOG[x.kind].icon)
       .join(' ');
     return `<b style="color:${hex(c.color)}">●</b> <b>${esc(c.name)}</b><span class="lvl-chip">Lv ${c.level}</span>${gearIcons ? `<span class="gear-badges">${gearIcons}</span>` : ''}
-      ${hp <= 0 ? '<span class="muted"> · knocked out</span>' : ''}
+      ${c.critical !== null ? `<span style="color:var(--bad)"> · critical, ${clock(c.critical)}</span>` : c.treating !== null ? '<span class="muted"> · treating someone</span>' : c.injury > 0 ? '<span class="muted"> · injured</span>' : ''}
       <div class="skills">${skills}</div>
       <div class="health" title="Health ${hp}/${maxHp}"><i style="width:${pct}%;${pct < 40 ? 'background:var(--bad)' : ''}"></i></div>`;
   }
@@ -373,12 +414,14 @@ export class GameUI {
         <div class="muted" style="font-size:11px">XP ${Math.floor(c.xp)} / ${needXp}</div>
       </div></div>`;
 
-    if (c.pendingLevelUps > 0) {
+    html += this.conditionHtml(s, c);
+
+    if (c.pendingLevelUps > 0 && c.critical === null) {
       html += `<p><button class="btn glow-gold" style="width:100%" data-act="levelup" data-crew="${c.id}">★ LEVEL UP TO LV ${c.level + c.pendingLevelUps}! (Full Heal + Scrap Bonus)</button></p>`;
     }
 
     html += `<div class="box">${this.crewLine(c)}
-      ${c.away ? '<div class="muted" style="margin-top:6px">🚀 Away on a ship mission</div>' : `<div style="margin-top:8px"><select data-act="assign-select" data-crew="${c.id}">${opts}</select></div>`}</div>`;
+      ${c.away ? '<div class="muted" style="margin-top:6px">🚀 Away on a ship mission</div>' : c.critical !== null || c.treating !== null ? '' : `<div style="margin-top:8px"><select data-act="assign-select" data-crew="${c.id}">${opts}</select></div>`}</div>`;
 
     html += '<h3>Equipped Gear</h3><div class="slot-grid">';
     const slots: [GearSlot, string, string][] = [
@@ -436,7 +479,8 @@ export class GameUI {
       const p = Math.round((1 - room.breach.hp / room.breach.maxHp) * 100);
       html += `<div class="box warn"><b>⚠ Hull breach!</b> Air is leaking out and this room has stopped working.
         <div class="meter"><i style="width:${p}%;background:var(--good)"></i></div>
-        <div class="muted">${workers.length ? `Crew are fixing it (${p}%). Engineers with tools fix fastest.` : slots ? 'Put crew in this room to fix it, or patch it now.' : 'Nobody works here, so patch it with scrap.'}</div>
+        <div class="muted">${breachCrew(s, room).length ? `Crew are fixing it (${p}%). Engineers with tools fix fastest.` : slots ? 'Put crew in this room to fix it, or patch it now.' : 'Nobody works here. Crew resting in the Command Deck will fix it, or patch it now.'}</div>
+        ${breachCrew(s, room).length ? '' : `<div>Ignored, it tears into the next room in ${clock(Math.max(0, BREACH_SPREAD - (room.breach.ignored ?? 0)))}.</div>`}
         <p><button class="btn primary" data-act="patch" data-room="${room.id}">Patch now (${PATCH_COST} 🔩)</button></p></div>`;
     }
     if (s.boarders?.roomId === room.id) {
@@ -447,7 +491,7 @@ export class GameUI {
       html += `<div class="box warn"><b>⚔ ${b.count} ${b.kind} in here!</b> This room has stopped working${fighters + g ? '' : ' and they are stealing supplies'}.
         <div class="meter"><i style="width:${p}%;background:var(--bad)"></i></div>
         <div class="muted">${fighters ? `${fighters} crew fighting here.` : 'Nobody is fighting here!'} ${g ? `${g} Security guards are helping.` : ''}
-        Equip weapons in the Workshop and drag crew here to beat them for scrap & rare parts!</div></div>`;
+        Send armed crew here. The one in front takes the worst of it, so pull anyone who is badly hurt out of the room. Left alone, they rob each room and may tear the hull on the way out.</div></div>`;
     }
     html += `<p class="muted">${esc(d.blurb)}</p>`;
 
@@ -457,7 +501,7 @@ export class GameUI {
       const info = RESOURCE_INFO[d.makes];
       const noPower = d.power > 0 && s.resources.power <= 0 && workers.length > 0;
       const riskPct = Math.round(room.rushRisk * 100);
-      const canRush = !room.breach && s.boarders?.roomId !== room.id && workers.some((w) => w.health > 0) && !noPower;
+      const canRush = !room.breach && s.boarders?.roomId !== room.id && workers.some(isFit) && !noPower;
       const w = room.width ?? 1;
       const mergeNote = w >= 3
         ? `<div style="color:var(--good)">🏛 Grand 3× Merged Chamber (+30% speed & massive harvest!)</div>`
@@ -494,7 +538,7 @@ export class GameUI {
         <button class="btn small" data-act="open-crew" data-crew="${c.id}">🎒</button>
         <button class="btn small" data-act="assign" data-crew="${c.id}" data-room="rest">Rest</button></div>`).join('') || '<p class="muted">Nobody yet — drag a crew member in or tap Add below.</p>';
       if (workers.length < slots) {
-        const others = s.crew.filter((c) => c.roomId !== room.id && !c.away)
+        const others = s.crew.filter((c) => c.roomId !== room.id && isFit(c))
           .sort((a, b) => (d.skill ? effectiveSkill(b, d.skill) - effectiveSkill(a, d.skill) : 0));
         html += `<h3 style="margin-top:10px">Add crew</h3>` + others.map((c) => {
           const where = c.roomId === null ? 'Resting' : ROOM_TYPES[roomById(s, c.roomId)!.type].label;
@@ -588,10 +632,20 @@ export class GameUI {
       const def = MISSIONS[m.kind];
       const names = m.crewIds.map((id) => s.crew.find((c) => c.id === id)?.name.split(' ')[0] ?? '?').join(', ');
       const p = Math.round((1 - m.remaining / m.duration) * 100);
-      return `<div class="box">🚀 <b>${esc(names)}</b> ${m.crewIds.length > 1 ? 'are' : 'is'} flying to the <b>${esc(def?.label ?? m.kind)}</b>.
-        <div class="meter"><i style="width:${p}%"></i></div><div class="muted">Back in ${Math.ceil(m.remaining)} seconds.</div></div>`;
+      const ev = m.event ? missionEventById(m.event.id) : undefined;
+      const ask = ev ? `<div class="box warn"><p style="margin-top:0">${esc(ev.text)}</p>
+        ${ev.choices.map((ch, i) => {
+          const odds = Math.round(choiceOdds(s, m, ch) * 100);
+          return `<button class="btn choice" data-act="mission-choice" data-event="${ev.id}" data-choice="${i}"><b>${esc(ch.label)}</b>
+            <span class="muted">${odds >= 100 ? 'No risk' : `${odds}% chance${ch.skill ? ` · ${SKILL_INFO[ch.skill].label} helps` : ''}`}</span></button>`;
+        }).join('')}
+        <div class="muted">With no answer in ${clock(m.event!.wait)}, they will choose the careful option.</div></div>` : '';
+      const team = m.crewIds.map((id) => crewById(s, id)).filter((c): c is CrewMember => !!c);
+      return ask + `<div class="box"><b>${esc(names)}</b> ${m.crewIds.length > 1 ? 'are' : 'is'} flying to the <b>${esc(def?.label ?? m.kind)}</b>.
+        <div class="meter"><i style="width:${p}%"></i></div><div class="muted">${ev ? 'Waiting for your answer.' : `Back in ${clock(m.remaining)}.`} Health: ${team.map((c) => `${esc(c.name.split(' ')[0])} ${Math.round(c.health)}`).join(', ')}.</div></div>` +
+        (m.journal.length ? `<h3>So far</h3>${m.journal.map((l) => `<div class="fact">${esc(l)}</div>`).join('')}` : '');
     }
-    const avail = s.crew.filter((c) => !c.away && c.health > 0).sort((a, b) => effectiveSkill(b, 'pil') - effectiveSkill(a, 'pil'));
+    const avail = s.crew.filter((c) => isFit(c) && c.injury === 0).sort((a, b) => effectiveSkill(b, 'pil') - effectiveSkill(a, 'pil'));
     this.shipCrew = this.shipCrew.filter((id) => avail.some((c) => c.id === id));
     if (this.shipCrew.length === 0 && avail[0]) this.shipCrew = [avail[0].id];
     const team = avail.filter((c) => this.shipCrew.includes(c.id));
@@ -606,7 +660,7 @@ export class GameUI {
       }
     }
     const mult = pilotMultiplier(bestPil) * cargoMultiplier(n) * lootBonus;
-    let html = `<p class="muted">You have <b>${Math.floor(s.resources.fuel)}</b> 🛢 fuel. Missions bring back loot, XP, and rare <b>Workshop parts</b> (💾 🔋 💎). Equipped weapons lower danger!</p>
+    let html = `<p class="muted">You have <b>${Math.floor(s.resources.fuel)}</b> 🛢 fuel. Missions bring back supplies and rare <b>Workshop parts</b> (💾 🔋 💎). The crew will radio for orders on the way, so keep an eye on the ship. Good pilots and weapons improve the odds.</p>
       <h3>1. Pick the crew (up to ${MAX_MISSION_CREW})</h3><div class="crewpick">` +
       avail.map((c) => {
         const on = this.shipCrew.includes(c.id);
@@ -625,7 +679,7 @@ export class GameUI {
       return `<div class="row"><div class="icon">🪐</div><div class="grow"><b>${d.label}</b> <span class="muted">· ${d.distanceKm} km · ${d.seconds}s</span>
         <div class="muted">${esc(d.blurb)}</div>
         <div class="muted">Brings back: ${loot}</div>
-        <div class="muted" style="color:${risk >= 25 ? 'var(--bad)' : risk >= 10 ? 'var(--accent)' : 'var(--good)'}">Danger: ${risk}%</div></div>
+        <div class="muted" style="color:${risk >= 25 ? 'var(--bad)' : risk >= 10 ? 'var(--accent)' : 'var(--good)'}">Danger: ${risk >= 25 ? 'high' : risk >= 10 ? 'moderate' : 'low'} · ${d.events} decisions</div></div>
         <button class="btn ${can ? 'primary' : ''}" data-act="launch" data-kind="${kind}" ${can ? '' : 'disabled'}>${fuel} 🛢</button></div>`;
     }).join('');
     return html;
@@ -635,11 +689,15 @@ export class GameUI {
 
   private logPanel(s: StationState) {
     const tab = (this.panel as { tab: string }).tab;
-    const tabs = `<div class="tabs">${[['events', 'Events'], ['facts', 'Space facts'], ['quiz', 'Quiz']]
+    const tabs = `<div class="tabs">${[['events', 'Events'], ['memorial', 'Memorial'], ['facts', 'Space facts'], ['quiz', 'Quiz']]
       .map(([k, l]) => `<button class="btn small ${tab === k ? 'on' : ''}" data-act="logtab" data-tab="${k}">${l}</button>`).join('')}</div>`;
     if (tab === 'events') {
       return tabs + s.log.slice().reverse().map((e) =>
         `<div class="fact"><span class="muted">${new Date(e.t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span> ${esc(e.text)}</div>`).join('');
+    }
+    if (tab === 'memorial') {
+      return tabs + (s.memorial.length === 0 ? '<p class="muted">Nobody has died on this station.</p>'
+        : s.memorial.slice().reverse().map((m) => `<div class="fact"><b>${esc(m.name)}</b> <span class="muted">Level ${m.level}</span><br>Day ${Math.floor((m.t - s.createdAt) / 86_400_000) + 1}. Hurt ${esc(m.cause)}.</div>`).join(''));
     }
     if (tab === 'facts') {
       const n = Math.min(s.factsUnlocked, LAB_FACTS.length);
@@ -688,9 +746,10 @@ export class GameUI {
       <button class="btn" data-act="rename">Save</button></div>
       <h3>Co-op</h3>${coop}
       <h3>How to play</h3>
-      <div class="muted"><p>Tap glowing rooms to collect bonus harvests and XP! Tap glowing golden crew members to level them up. Tap any crew member to equip tools, weapons & suits crafted in a <b>Workshop</b>. Drag crew between rooms, and tap the docked <b>Ship</b> to launch missions.</p></div>
+      <div class="muted"><p>Tap glowing rooms to collect bonus harvests and XP! Tap glowing golden crew members to level them up. Tap any crew member to equip tools, weapons & suits crafted in a <b>Workshop</b>. Drag crew between rooms, and tap the docked <b>Ship</b> to launch missions.</p>
+      <p>A breach or a raid spreads if nobody deals with it. Anyone who drops to zero health has three minutes to be treated by a crewmate, or they die. Nothing bad happens while nobody is playing.</p></div>
       <h3>Station record</h3>
-      <div class="muted">Harvests ${s.stats.harvestsCollected} · Gear crafted ${s.stats.itemsCrafted} · Level-ups ${s.stats.crewLevelUps} · Breaches sealed ${s.stats.breachesSealed} · Missions ${s.stats.missionsFlown} · Survivors ${s.stats.survivorsRescued}</div>
+      <div class="muted">Harvests ${s.stats.harvestsCollected} · Gear crafted ${s.stats.itemsCrafted} · Level-ups ${s.stats.crewLevelUps} · Breaches sealed ${s.stats.breachesSealed} · Missions ${s.stats.missionsFlown} · Survivors ${s.stats.survivorsRescued} · Lost ${s.memorial.length}</div>
       <p><button class="btn" data-act="mute">${isMuted() ? '🔇 Sound is off' : '🔊 Sound is on'}</button>
       <button class="btn" data-act="fit">Re-centre the view</button>
       <button class="btn danger" data-act="new-game">${this.confirmNewGame ? 'Tap again: erase and restart' : 'New station'}</button></p>`;
@@ -733,17 +792,17 @@ export class GameUI {
 
   private announce(e: LogEntry) {
     if (e.tag === 'start' || e.tag === 'pod-gone' || e.tag === 'harvest' || e.tag === 'equip') return;
-    const bad = e.tag === 'breach' || e.tag === 'boarding' || e.tag === 'boarding-move' || e.tag === 'incoming';
-    const good = ['pod', 'pod-arrived', 'mission', 'sealed', 'repelled', 'welcome', 'rescue', 'levelup', 'level-ready', 'craft-ready', 'craft-done', 'overdrive'].includes(e.tag);
+    const bad = e.tag === 'breach' || e.tag === 'boarding' || e.tag === 'boarding-move' || e.tag === 'incoming' || SERIOUS.includes(e.tag);
+    const good = ['pod', 'pod-arrived', 'mission', 'sealed', 'repelled', 'welcome', 'rescue', 'levelup', 'level-ready', 'craft-ready', 'craft-done', 'overdrive', 'stabilised', 'recovered'].includes(e.tag);
     const sound: Record<string, Parameters<typeof play>[0]> = {
-      breach: 'alarm', boarding: 'alarm', incoming: 'alarm', 'mission-trouble': 'alarm', build: 'build', launch: 'launch',
+      breach: 'alarm', boarding: 'alarm', incoming: 'alarm', critical: 'alarm', death: 'alarm', shortage: 'alarm', 'breach-warning': 'alarm', 'mission-bad': 'alarm', 'mission-event': 'tap', stabilised: 'good', build: 'build', launch: 'launch',
       goal: 'goal', 'pod-arrived': 'tap', repelled: 'good', sealed: 'good', mission: 'good', pod: 'good', skill: 'good',
       'craft-ready': 'craft', 'craft-done': 'craft', 'level-ready': 'good', levelup: 'levelup', overdrive: 'overdrive',
     };
     if (sound[e.tag]) play(sound[e.tag]);
-    if (e.tag === 'mission-trouble') { this.toast(e.text, 'breach'); return; }
+    if (e.tag === 'mission-event' || e.tag === 'treating') return; // the strip under the goal shows it
     this.toast(e.text, bad ? 'breach' : good ? 'good' : e.tag === 'goal' ? 'goal-done' : '');
-    if ((e.tag === 'breach' || e.tag === 'boarding' || e.tag === 'incoming') && navigator.vibrate) try { navigator.vibrate([120, 60, 120]); } catch { /* not allowed */ }
+    if ((e.tag === 'breach' || e.tag === 'boarding' || e.tag === 'incoming' || e.tag === 'critical' || e.tag === 'death') && navigator.vibrate) try { navigator.vibrate([120, 60, 120]); } catch { /* not allowed */ }
     if (!SHOW_FACT_POPUPS) return;
     if (e.tag === 'fact') {
       const f = LAB_FACTS[this.store.state.factsUnlocked - 1];
@@ -789,7 +848,7 @@ export class GameUI {
       case 'build': this.setBuild(d.type as RoomTypeId); break;
       case 'report': this.close(); this.reporter.open(); break;
       case 'crewtab': this.panel = { kind: 'crew', tab: d.tab as 'roster' | 'locker' }; this.renderPanel(true); break;
-      case 'open-crew': this.open({ kind: 'crewDetail', crewId: Number(d.crew) }); break;
+      case 'open-crew': if (this.pendingBuild) this.setBuild(null); this.open({ kind: 'crewDetail', crewId: Number(d.crew) }); break;
       case 'assign':
         st.dispatch({ type: 'assign', crewId: Number(d.crew), roomId: d.room === 'rest' ? null : Number(d.room) });
         break;
@@ -834,6 +893,10 @@ export class GameUI {
       case 'launch':
         if (st.dispatch({ type: 'launchMission', kind: d.kind!, crewIds: this.shipCrew })) this.shipCrew = [];
         break;
+      case 'mission-choice': st.dispatch({ type: 'missionChoice', eventId: d.event!, choice: Number(d.choice) }); break;
+      case 'treat': st.dispatch({ type: 'treat', crewId: Number(d.crew), medicId: Number(d.medic) }); break;
+      case 'open-ship': if (this.pendingBuild) this.setBuild(null); this.open({ kind: 'ship' }); break;
+      case 'open-roster': if (this.pendingBuild) this.setBuild(null); this.open({ kind: 'crew', tab: 'roster' }); break;
       case 'ship-crew': {
         const id = Number(d.crew);
         if (this.shipCrew.includes(id)) this.shipCrew = this.shipCrew.filter((x) => x !== id);

@@ -10,15 +10,17 @@
  *   3. call `store.dispatch({ type: '...' })` from the UI
  */
 import {
-  BREACH_HP, GEAR_CATALOG, GRID_COLS, GRID_ROWS, HARVEST_COLLECT_BONUS, MAX_LEVEL, MAX_MISSION_CREW,
+  BREACH_HP, GEAR_CATALOG, INJURED_MAX_HEALTH, treatSeconds, GRID_COLS, GRID_ROWS, HARVEST_COLLECT_BONUS, MAX_LEVEL, MAX_MISSION_CREW,
   MAX_ROOM_WIDTH, MISSIONS, PART_INFO, PATCH_COST, QUIZ_COOLDOWN_SECONDS, QUIZ_REWARD_SCRAP, RESOURCE_INFO,
   ROOM_TYPES, RUSH_RISK_STEP, SALVAGE_PART_CHANCE, harvestTarget, levelUpScrapReward, missionFuel, upgradeCost,
 } from './content';
 import { chance, rand } from './rng';
 import {
-  addLog, addRoom, beds, canBuildAt, cloneState, crewById, crewInRoom, crewMaxHp, makeGear, roomAt,
+  addLog, addRoom, beds, effectiveSkill, isFit, medicFor, canBuildAt, cloneState, crewById, crewInRoom, crewMaxHp, makeGear, roomAt,
   roomById, slotsFor,
 } from './state';
+import { missionEventById } from './missionEvents';
+import { planMissionEvents, resolveMissionChoice } from './missions';
 import { awardCrewXp, clampResources } from './tick';
 import type { Action, ActionResult, PartId, Room, RoomTypeId, StationState } from './types';
 
@@ -120,6 +122,8 @@ export function applyAction(input: StationState, action: Action): ActionResult {
       const c = crewById(s, action.crewId);
       if (!c) return fail('Crew member not found.');
       if (c.away) return fail(`${c.name} is away on the ship.`);
+      if (c.critical !== null) return fail(`${c.name} is in critical condition and can't be moved.`);
+      if (c.treating !== null) return fail(`${c.name} is treating someone.`);
       if (action.roomId !== null) {
         const room = roomById(s, action.roomId);
         if (!room) return fail('Room not found.');
@@ -157,7 +161,7 @@ export function applyAction(input: StationState, action: Action): ActionResult {
         room.craft = null;
         s.stats.itemsCrafted++;
         s.morale = Math.min(100, Math.round((s.morale + 3) * 10) / 10);
-        for (const w of crewInRoom(s, room.id).filter((c) => c.health > 0)) awardCrewXp(s, t, w, 12);
+        for (const w of crewInRoom(s, room.id).filter(isFit)) awardCrewXp(s, t, w, 12);
         addLog(s, t, `Collected ${bp?.icon ?? '🛠'} ${bp?.label ?? item.kind} from the Workshop! Equip it on a crew member.`, 'craft-done');
         break;
       }
@@ -176,7 +180,7 @@ export function applyAction(input: StationState, action: Action): ActionResult {
         s.parts[partId] = (s.parts[partId] ?? 0) + 1;
         extraPart = ` and 1 ${PART_INFO[partId].label}`;
       }
-      for (const w of crewInRoom(s, room.id).filter((c) => c.health > 0)) awardCrewXp(s, t, w, 12);
+      for (const w of crewInRoom(s, room.id).filter(isFit)) awardCrewXp(s, t, w, 12);
       addLog(s, t, `Collected +${amount} ${RESOURCE_INFO[def.makes].label}${extraPart} from ${def.label}.`, 'harvest');
       break;
     }
@@ -188,7 +192,7 @@ export function applyAction(input: StationState, action: Action): ActionResult {
       if (!def.makes) return fail("This room can't be overdriven.");
       if (room.breach) return fail('Seal the hull breach first.');
       if (s.boarders?.roomId === room.id) return fail('Clear the boarders out first.');
-      const workers = crewInRoom(s, room.id).filter((c) => c.health > 0);
+      const workers = crewInRoom(s, room.id).filter(isFit);
       if (workers.length === 0) return fail('Put at least one healthy crew member in the room to run Overdrive.');
       if (def.power > 0 && res.power <= 0) return fail('No power for Overdrive!');
       const risk = room.rushRisk;
@@ -215,6 +219,7 @@ export function applyAction(input: StationState, action: Action): ActionResult {
       const c = crewById(s, action.crewId);
       if (!c) return fail('Crew member not found.');
       if (c.pendingLevelUps <= 0) return fail(`${c.name} is not ready to level up yet.`);
+      if (c.critical !== null) return fail(`${c.name} needs treatment first.`);
       // Claim all stacked pending level-ups in one clean tap!
       const gained = c.pendingLevelUps;
       let scrapBonus = 0;
@@ -223,7 +228,7 @@ export function applyAction(input: StationState, action: Action): ActionResult {
         scrapBonus += levelUpScrapReward(c.level);
       }
       c.pendingLevelUps = 0;
-      c.health = crewMaxHp(c); // full heal on level up!
+      c.health = Math.round(crewMaxHp(c) * (c.injury > 0 ? INJURED_MAX_HEALTH : 1)); // full heal, as far as an injury allows
       res.scrap += scrapBonus;
       s.stats.crewLevelUps += gained;
       s.morale = Math.min(100, Math.round((s.morale + 3 * gained) * 10) / 10);
@@ -312,13 +317,39 @@ export function applyAction(input: StationState, action: Action): ActionResult {
       if (ids.length > MAX_MISSION_CREW) return fail(`The ship holds ${MAX_MISSION_CREW} crew.`);
       const team = ids.map((id) => crewById(s, id));
       if (team.some((c) => !c)) return fail('Crew member not found.');
-      for (const c of team) if (c!.health <= 0) return fail(`${c!.name} is too hurt to fly.`);
+      for (const c of team) {
+        if (c!.health <= 0 || c!.injury > 0) return fail(`${c!.name} is too hurt to fly.`);
+        if (c!.treating !== null) return fail(`${c!.name} is treating someone.`);
+      }
       const fuel = missionFuel(def.fuel, ids.length);
       if (res.fuel < fuel) return fail(`Need ${fuel} fuel (you have ${Math.floor(res.fuel)}).`);
       res.fuel -= fuel;
       for (const c of team) { c!.away = true; c!.roomId = null; }
-      s.mission = { kind: action.kind, crewIds: ids, remaining: def.seconds, duration: def.seconds };
+      s.mission = { kind: action.kind, crewIds: ids, remaining: def.seconds, duration: def.seconds,
+        events: planMissionEvents(s, action.kind, def.seconds), event: null, haul: {}, haulParts: {}, cargo: 1, rescued: 0, journal: [],
+      };
       addLog(s, t, `${team.map((c) => c!.name.split(' ')[0]).join(', ')} launched the ship toward the ${def.label}.`, 'launch');
+      break;
+    }
+
+    case 'missionChoice': {
+      const m = s.mission;
+      // The id check stops two phones (or a double tap) answering twice.
+      if (!m?.event || m.event.id !== action.eventId) return fail('The crew have already moved on.');
+      if (!missionEventById(m.event.id)?.choices[action.choice]) return fail('Unknown choice.');
+      resolveMissionChoice(s, t, action.choice);
+      break;
+    }
+
+    case 'treat': {
+      const c = crewById(s, action.crewId);
+      const medic = crewById(s, action.medicId);
+      if (!c || c.critical === null) return fail('They do not need treatment.');
+      if (medicFor(s, c.id)) return fail(`${c.name} is already being treated.`);
+      if (!medic || medic.id === c.id || !isFit(medic)) return fail('That crew member can\'t treat anyone right now.');
+      medic.treating = c.id;
+      c.treatLeft = treatSeconds(effectiveSkill(medic, 'sci'));
+      addLog(s, t, `${medic.name} is treating ${c.name}. ${c.treatLeft} seconds.`, 'treating');
       break;
     }
 

@@ -436,6 +436,11 @@ export const BREACH_HP = 40;
 export const BREACH_LEAK = 0.3;
 /** Repair points one worker removes per second: 0.5 + 0.1 x Engineering. */
 export const repairRate = (eng: number) => 0.5 + eng * 0.1;
+/** A breach nobody works on gives a warning after this many seconds, and tears into the next room after BREACH_SPREAD. */
+export const BREACH_SPREAD_WARNING = 45;
+export const BREACH_SPREAD = 90;
+/** Breaches stop spreading once this many rooms are open to space. */
+export const BREACH_SPREAD_MAX = 4;
 /** Scrap to patch a hole instantly. */
 export const PATCH_COST = 15;
 
@@ -451,7 +456,18 @@ export const BOARDING_CHANCE = 1 / 1200;
 /** Health of a boarding party: base + per-crew (bigger stations attract bigger raids). */
 export const BOARDER_HP = { pirates: { base: 40, perCrew: 6 }, aliens: { base: 70, perCrew: 8 } };
 /** Damage each boarder does per second to each crew member fighting them. */
-export const BOARDER_DAMAGE = { pirates: 0.3, aliens: 0.5 };
+export const BOARDER_DAMAGE = { pirates: 0.45, aliens: 0.7 };
+/** Share of their damage aimed at one defender: the person in front. */
+export const FRONT_SHARE = 0.5;
+/** Bigger stations draw bigger parties, up to this many. */
+export const MAX_BOARDERS = 7;
+/** Every raid beaten makes the next one this much stronger, up to the limit. */
+export const RAID_GROWTH = 0.08;
+export const RAID_GROWTH_MAX = 1.2;
+/** Undefended boarders ransack this many rooms, then leave with what they took. */
+export const BOARDER_MAX_MOVES = 5;
+/** Chance they damage the hull of a room as they leave it. */
+export const BOARDER_SABOTAGE = 0.5;
 /** What they steal per second from a room nobody is defending. */
 export const BOARDER_THEFT: Partial<Record<ResourceId, number>> = { scrap: 0.4, food: 0.3 };
 /** Seconds an undefended party stays in a room before moving on. */
@@ -503,8 +519,38 @@ export const CALM_AFTER_RETURN_SECONDS = 180;
 export const BOARDING_WARNING_SECONDS = 30;
 /** While away, crew health never drops below this. */
 export const AWAY_MIN_HEALTH = 40;
-/** The Command Deck's backup life support: always on, no power or crew needed. Keeps a small crew alive. */
+/** The Command Deck's backup life support while nobody is playing. Keeps a small crew alive. */
 export const BACKUP_LIFE_SUPPORT: Partial<Record<ResourceId, number>> = { oxygen: 0.25, water: 0.2, food: 0.2 };
+
+/**
+ * Backup life support while someone IS playing: only a trickle, and only once a supply is
+ * below BACKUP_BELOW. Enough for two people. It buys time; it does not replace working rooms.
+ */
+export const BACKUP_TRICKLE: Partial<Record<ResourceId, number>> = { oxygen: 0.1, water: 0.08, food: 0.08 };
+export const BACKUP_BELOW = 10;
+
+// ---------------------------------------------------------------------------
+// Serious injuries and death. Time only runs down while someone is playing.
+// ---------------------------------------------------------------------------
+
+/** Seconds to save someone in critical condition. The clock stops while a crewmate treats them. */
+export const CRITICAL_SECONDS = 180;
+/** Seconds a crewmate needs to stabilise them. Science helps. */
+export const treatSeconds = (sci: number) => Math.max(20, 70 - sci * 5);
+/** Health right after being stabilised, and how long the injury lasts (half as long when resting). */
+export const STABILISED_HEALTH = 25;
+export const INJURY_SECONDS = 600;
+/** A hit this hard on a mission leaves an injury, even if they stay on their feet. */
+export const MISSION_INJURY_DAMAGE = 50;
+export const MISSION_INJURY_SECONDS = 300;
+/** While injured: share of normal work and fighting, and the most health they can have. */
+export const INJURED_WORK = 0.5;
+export const INJURED_MAX_HEALTH = 0.6;
+/** The last few crew can't die: the Command Deck's old medical unit saves them. The station can always recover. */
+export const MIN_SURVIVORS = 2;
+export const DEATH_MORALE = 15;
+/** During a shortage, everyone else holds on at this health while one person is in critical condition. */
+export const SHORTAGE_HOLD_HEALTH = 5;
 
 /** The longest we "catch up" when nobody has played for a while (8 hours). */
 export const MAX_CATCHUP_SECONDS = 8 * 60 * 60;
@@ -524,10 +570,12 @@ export interface MissionType {
   partLoot?: Partial<Record<PartId, [number, number]>>;
   /** Chance (0..1) of rescuing a survivor, if there is a free bed. */
   survivorChance: number;
-  /** Base chance (0..1) that something goes wrong: crew get hurt and part of the cargo is lost. Good pilots lower it. */
+  /** How dangerous the place is (0..1). It lowers the odds of every risky choice there. Good pilots and weapons lower it. */
   danger: number;
   /** Distance in km, shown in the mission planner. */
   distanceKm: number;
+  /** How many decisions the crew will face. */
+  events: number;
 }
 
 export const MISSIONS: Record<string, MissionType> = {
@@ -535,31 +583,31 @@ export const MISSIONS: Record<string, MissionType> = {
     label: 'Debris Field',
     blurb: 'A cloud of wrecked satellites nearby. Quick and safe. Good for Microchips.',
     fuel: 10, seconds: 60, loot: { scrap: [40, 70] }, partLoot: { chips: [1, 2] },
-    survivorChance: 0.05, danger: 0.05, distanceKm: 40,
+    survivorChance: 0.05, danger: 0.05, distanceKm: 40, events: 2,
   },
   ice: {
     label: 'Ice Asteroid',
     blurb: 'Chip off ice and melt it into water. Sometimes hides old Power Cells.',
     fuel: 20, seconds: 120, loot: { water: [50, 80], scrap: [15, 30] }, partLoot: { cells: [1, 2] },
-    survivorChance: 0.1, danger: 0.15, distanceKm: 300,
+    survivorChance: 0.1, danger: 0.15, distanceKm: 300, events: 2,
   },
   derelict: {
     label: 'Derelict Freighter',
     blurb: 'A drifting cargo ship. Big salvage, rare parts, and maybe someone still aboard.',
     fuel: 30, seconds: 180, loot: { scrap: [80, 130], food: [10, 30] }, partLoot: { chips: [1, 3], cells: [1, 2] },
-    survivorChance: 0.5, danger: 0.25, distanceKm: 900,
+    survivorChance: 0.5, danger: 0.25, distanceKm: 900, events: 3,
   },
   pirateWreck: {
     label: 'Pirate Hideout',
     blurb: 'A wrecked pirate base packed with fuel and Alien Alloys. Its guns may still work.',
     fuel: 25, seconds: 150, loot: { scrap: [60, 100], fuel: [20, 40] }, partLoot: { cells: [1, 2], alloys: [1, 2] },
-    survivorChance: 0.15, danger: 0.4, distanceKm: 600,
+    survivorChance: 0.15, danger: 0.4, distanceKm: 600, events: 2,
   },
   alienRelay: {
     label: 'Alien Relay',
     blurb: 'A mysterious signal beacon in high orbit. Rich in Data and Alien Alloys.',
     fuel: 35, seconds: 210, loot: { data: [20, 40], scrap: [50, 90] }, partLoot: { alloys: [2, 3], chips: [1, 2] },
-    survivorChance: 0.2, danger: 0.35, distanceKm: 1400,
+    survivorChance: 0.2, danger: 0.35, distanceKm: 1400, events: 3,
   },
 };
 /** Up to this many crew can fly on the ship. */
@@ -571,9 +619,8 @@ export const cargoMultiplier = (crew: number) => 1 + 0.6 * (crew - 1);
 /** Chance of trouble: base danger, made smaller by the best pilot aboard (Piloting 10 halves it) and weapons. */
 export const missionDanger = (base: number, bestPil: number, safetyBonus = 0) =>
   Math.max(0.02, base * (1.3 - bestPil * 0.08) - safetyBonus);
-/** When trouble hits: crew lose this much health, and this share of the cargo is lost. */
-export const TROUBLE_DAMAGE = 35;
-export const TROUBLE_CARGO_LOSS = 0.5;
+/** Seconds the crew wait for an answer before they pick the careful option themselves. */
+export const MISSION_ANSWER_SECONDS = 120;
 /** Pilot bonus: Piloting 5 = 1.1x loot, 10 = 1.4x. */
 export const pilotMultiplier = (pil: number) => 0.8 + pil * 0.06;
 

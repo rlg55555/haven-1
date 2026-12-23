@@ -91,6 +91,8 @@ export interface Breach {
   hp: number;
   /** Starting repair points, so the UI can draw a progress bar. */
   maxHp: number;
+  /** Seconds nobody has been working on it. Left too long, it tears into the next room. */
+  ignored?: number;
 }
 
 export interface Room {
@@ -121,6 +123,16 @@ export interface CrewMember {
   skills: Record<SkillId, number>;
   /** Current health (0..crewMaxHp). At 0 the crew member is knocked out until they recover. */
   health: number;
+  /** Seconds left to save them, or null when they are not in critical condition. */
+  critical: number | null;
+  /** Seconds of treatment still needed (only while someone is treating them). */
+  treatLeft: number;
+  /** Crew member they are treating right now. A medic does no other work. */
+  treating: number | null;
+  /** Seconds until a serious injury heals. They work slower and can't fly until then. */
+  injury: number;
+  /** What hurt them last, for the log and the memorial. */
+  hurtBy: string;
   /** Room they work in, or null for "resting in the Command Deck". */
   roomId: number | null;
   /** True while flying a ship mission. */
@@ -168,6 +180,8 @@ export interface Boarders {
   count: number;
   /** Seconds until they move to another room if nobody fights them. */
   moveIn: number;
+  /** Rooms they have ransacked so far. After a few, they leave with what they took. */
+  moves?: number;
 }
 
 export interface Mission {
@@ -175,9 +189,30 @@ export interface Mission {
   kind: string;
   /** Who is flying (1 to 3 crew). */
   crewIds: number[];
-  /** Seconds left before the ship returns. */
+  /** Seconds left before the ship returns. The clock stops while the crew wait for an answer. */
   remaining: number;
   duration: number;
+  /** Events still to come: which one, and at how many seconds remaining. */
+  events: { id: string; at: number }[];
+  /** The decision waiting for the player, and seconds until the crew decide for themselves. */
+  event: { id: string; wait: number } | null;
+  /** Extra things found on the way. */
+  haul: Partial<Resources>;
+  haulParts: Partial<Parts>;
+  /** Multiplies the normal cargo (1 = normal). */
+  cargo: number;
+  /** Survivors picked up on the way. */
+  rescued: number;
+  /** What has happened so far, in order. */
+  journal: string[];
+}
+
+/** Someone who died on the station. */
+export interface Memorial {
+  name: string;
+  level: number;
+  t: number;
+  cause: string;
 }
 
 export interface LogEntry {
@@ -215,6 +250,10 @@ export interface StationState {
   calmUntil: number;
   /** Pirates or aliens on board, or null. */
   boarders: Boarders | null;
+  /** Supplies that have run out, so each shortage is announced once. */
+  shortages: ResourceId[];
+  /** Crew who died. */
+  memorial: Memorial[];
   /** Index of the current station goal (see GOALS in goals.ts). */
   goal: number;
   log: LogEntry[];
@@ -259,6 +298,8 @@ export type Action =
   | { type: 'equipGear'; crewId: number; gearId: number }
   | { type: 'unequipGear'; crewId: number; slot: GearSlot }
   | { type: 'launchMission'; kind: string; crewIds: number[] }
+  | { type: 'missionChoice'; eventId: string; choice: number }
+  | { type: 'treat'; crewId: number; medicId: number }
   | { type: 'acceptPod'; podId: number }
   | { type: 'passPod'; podId: number }
   | { type: 'quizAnswer'; correct: boolean }
